@@ -116,7 +116,7 @@ export class BlenderPanel {
     this.post();
   }
 
-  /** arg = "chi|phan|cờ" — cờ: l = render lại cả file đã có, n = chỉ in sẽ chạy gì */
+  /** arg = "chi|phan|cờ" — cờ: l = render lại cả file đã có (bảng không còn nút này — dùng 🗑 xóa rồi ▶ render), n = chỉ in sẽ chạy gì */
   private runRef(arg: string): void {
     const script = this.bm?.cfg.refRender;
     if (!script) return;
@@ -128,6 +128,27 @@ export class BlenderPanel {
     term.show();
     term.sendText(cmd);
     this.status(`▶ ${cmd}`);
+  }
+
+  /** 🗑 xóa một file ra của sổ render (thay nút "render lại" — 23/11/2026): chỉ file có trong sổ, hỏi trước khi xóa. */
+  private async deleteRef(file: string): Promise<void> {
+    const it = this.refs?.ds.find((d) => d.dich === file);
+    if (!it) return this.status(`❌ ${file} không có trong sổ render`);
+    if (!fs.existsSync(file)) {
+      recheck(this.refs!);
+      this.post();
+      return this.status(`${path.basename(file)} đã không còn`);
+    }
+    const ok = await vscode.window.showWarningMessage(`Xóa ${path.basename(file)}?`, { modal: true, detail: `${file}\nXóa hẳn, không vào thùng rác. Muốn tạo lại thì bấm ▶ render.` }, 'Xóa');
+    if (ok !== 'Xóa') return;
+    try {
+      await fs.promises.unlink(file);
+    } catch (e: any) {
+      return this.status(`❌ không xóa được ${path.basename(file)}: ${e.message ?? e}`);
+    }
+    recheck(this.refs!);
+    this.post();
+    this.status(`🗑 đã xóa ${path.basename(file)}`);
   }
 
   private ep(): Episode | undefined {
@@ -301,6 +322,8 @@ export class BlenderPanel {
         return this.writeRegister();
       case 'refRender':
         return this.runRef(String(m.arg ?? ''));
+      case 'refDelete':
+        return this.deleteRef(String(m.arg ?? ''));
       case 'refReload':
         this.status('⏳ đọc sổ render…');
         await this.loadRefs();
@@ -484,7 +507,7 @@ function renderRefs() {
       const ra = d.co ? '<a data-open="' + esc(d.dich) + '"><span class="ok">✓</span> ' + esc(ten) + '</a>' : '<span class="muted">— ' + esc(ten) + '</span>';
       const one = d.ma + '|' + d.loai + '|';
       h += '<tr><td><b>' + esc(d.ma) + '</b></td><td>' + esc(LOAI[d.loai] || d.loai) + '</td><td>' + esc(d.file || '') + '</td><td style="white-space:nowrap">' + esc(fr) + '</td><td>' + ra + '</td>'
-        + '<td style="white-space:nowrap">' + (d.co ? btn(one + 'l', '↻ render lại', 'render lại, ghi đè file đã có') : btn(one, '▶ render', 'render mục này')) + '</td></tr>'
+        + '<td style="white-space:nowrap">' + (d.co ? '<button class="link" data-cmd="refDelete" data-arg="' + esc(d.dich) + '" title="xóa file này — muốn tạo lại thì bấm ▶ render">🗑 xóa</button>' : btn(one, '▶ render', 'render mục này')) + '</td></tr>'
         + promptRow(d);
     }
   }

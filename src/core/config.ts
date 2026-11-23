@@ -115,6 +115,9 @@ export interface ProjectConfig {
   promptLint?: PromptLintConfig;
   /** sổ thử nghiệm — core/attempts.ts */
   attemptLog?: AttemptLogConfig;
+  /** 🔁 vòng sửa clip ở ⑩ (20/11/2026) — ui/clipReview.ts: prompt = file trong .studio/ (luật soát của dự án) · inputs = hướng dẫn nạp kèm ·
+   *  criteria = tiêu chí soát (mặc định lấy attemptLog.criteria) · frames = số khung tách từ clip (mặc định 8) · frameWidth px (mặc định 768) */
+  clipReview?: { prompt?: string; inputs?: FileRef[]; criteria?: string[]; frames?: number; frameWidth?: number };
   gitignore?: string[];
   scripts?: ScriptSpec[];
   /** File nạp làm "lõi dự án" cho model không tự đọc repo */

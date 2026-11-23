@@ -17,7 +17,13 @@ export class OpenAIProvider implements Provider {
       model: req.model.model,
       messages: [
         { role: 'system', content: req.system },
-        { role: 'user', content: req.prompt },
+        { role: 'user', content: req.images?.length ? [
+          ...req.images.flatMap((im) => [
+            ...(im.label ? [{ type: 'text', text: im.label }] : []),
+            { type: 'image_url', image_url: { url: `data:${im.mime};base64,${im.data}` } },
+          ]),
+          { type: 'text', text: req.prompt },
+        ] : req.prompt },
       ],
     };
     if (req.model.maxOutputTokens) body[this.id === 'openai' ? 'max_completion_tokens' : 'max_tokens'] = req.model.maxOutputTokens;

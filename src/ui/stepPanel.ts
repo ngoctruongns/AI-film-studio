@@ -9,8 +9,7 @@ import { ApproveLevel, applyPlan, planApprove } from '../core/approve';
 import { columnIndex, findSection, formatDuration, parseTables } from '../core/markdown';
 import { ResolvedStep, StepTarget, buildPrompt, extractOutput, mergeOutput, resolveStep, targetKey } from '../core/context';
 import { ModelConfig, estimateCost } from '../core/providers';
-import { MediaFile, listSceneMedia, mediaTargetName, upsertResult } from '../core/results';
-import { Mark, appendAttempt, parseMark } from '../core/attempts';
+import { MediaFile, listSceneMedia, mediaTargetName } from '../core/results';
 import { RunRecord, newRunId, readRuns, runPath, writeRun } from '../core/runs';
 import { episodeLabel, fill, findEpisode, findScene, findSegment } from '../core/scanner';
 import { episodeDuration, readIdea, writeIdea } from '../core/idea';
@@ -24,6 +23,7 @@ import { slugify } from '../core/episodeList';
 import { createSegmentDir } from './commands';
 import { GRID_BODY, GridController, finalizeCodes, finalizeEpisodeList, gridClientJs, tikSpec, TIK_CODE_RE } from './gridPanel';
 import { CHAT_BODY, CHAT_JS, ChatController } from './chat';
+import { ClipReviewController, REVIEW_BODY, REVIEW_JS, ReviewContext } from './clipReview';
 import { scanBlender } from '../core/blender';
 import { gotoShotInBlender } from './blenderPanel';
 import { ModelRegistry } from './models';
@@ -66,6 +66,8 @@ export class StepPanel {
   private runTargets = new Map<string, { step: StepSpec; target: StepTarget }>();
   /** khung chat cuối trang */
   private chat: ChatController;
+  /** 🔁 vòng sửa clip — chỉ hiện ở ⑩ Tạo video */
+  private review: ClipReviewController;
   private shown?: number;
   /** lưới bảng cảnh nằm trong tab (bước ⑥ Phân cảnh) */
   private gridCtl?: GridController;
@@ -118,6 +120,7 @@ export class StepPanel {
     const key = targetKey(state.target);
     StepPanel.panels.set(key, this);
     this.chat = new ChatController(studio, key, (m) => this.panel.webview.postMessage(m), () => this.chatContext());
+    this.review = new ClipReviewController(studio, panel.webview, () => this.reviewContext(), () => this.videoParts());
     if (!state.stepId || !this.steps().some((x) => x.id === state.stepId)) state.stepId = this.steps()[0]?.id;
     panel.webview.options = { enableScripts: true, localResourceRoots: StepPanel.roots(studio) };
     // đăng ký nhận tin TRƯỚC khi gán html — tin 'ready' của webview không bị lỡ
@@ -265,6 +268,35 @@ export class StepPanel {
   }
 
   // ------------------------------------------------------------------ ngữ cảnh cho khung chat cuối trang
+  /** 🔁 vòng sửa clip — chỉ ở ⑩ Tạo video của tab cảnh */
+  private reviewContext(): ReviewContext {
+    const rs = this.resolve();
+    const view = rs?.step.view ?? [];
+    const { ep, seg, scene } = this.nodes();
+    if (!rs || !ep || !seg || !scene || !view.includes('video') || !view.includes('media')) return { show: false, videos: [] };
+    const media = this.sceneMedia(rs);
+    const mr = this.studio.model?.mediaRoot;
+    return {
+      show: true,
+      ep: ep.id,
+      scene: scene.code,
+      seconds: scene.seconds,
+      promptFile: seg.files['prompt'],
+      sceneRow: rs.inputs.find((f) => /_canh\.md$/.test(f.rel ?? '') && f.text)?.text,
+      videos: media.filter((f) => f.kind === 'V' && f.type === 'video').map((f) => ({ name: f.name, abs: f.abs })),
+      dest: mr ? { dir: path.join(mr, ep.id, seg.code), name: mediaTargetName(media, ep.id, scene.code, 'V', undefined, '.mp4') } : undefined,
+    };
+  }
+
+  /** tiểu mục video (### Video … · ### BK …) của mục cảnh trong file prompt */
+  private videoParts(): { title: string; status: string }[] {
+    const { seg, scene } = this.nodes();
+    const pf = seg?.files['prompt'];
+    if (!scene || !pf || !fs.existsSync(pf)) return [];
+    const sec = findSection(fs.readFileSync(pf, 'utf8'), scene.code);
+    return sec ? splitScene(sec.text).parts.filter((x) => x.kind === 'video').map((x) => ({ title: x.title, status: x.status })) : [];
+  }
+
   private chatContext(): { label: string; text: string } {
     if (!this.studio.model) return { label: 'chưa nạp dự án', text: '' };
     const o = this.overview();
@@ -349,11 +381,6 @@ export class StepPanel {
         files,
         root: this.studio.model?.mediaRoot,
         rootFound: this.studio.model?.mediaFound,
-        result: scene?.result,
-        videos: files.filter((f) => f.kind === 'V').map((f) => f.name),
-        criteria: this.studio.config?.project.attemptLog?.criteria ?? [],
-        seconds: scene?.seconds,
-        logged: seg?.attempts.filter((a) => a.scene === rs.target.scene).length ?? 0,
       };
     }
     let blender: object | undefined;
@@ -403,11 +430,13 @@ export class StepPanel {
   private post(): void {
     this.panel.webview.postMessage({ type: 'state', vm: this.vm() });
     if (this.shown !== undefined) this.showFile(this.shown);
+    void this.review.render();
   }
 
   // ------------------------------------------------------------------ messages
   private async onMessage(m: any): Promise<void> {
     if (m.__chat) return this.chat.onMessage(m);
+    if (m.__review) return this.review.onMessage(m);
     if (m.__grid) {
       const t = this.state.target;
       const view = this.resolve()?.step.view ?? [];
@@ -459,10 +488,6 @@ export class StepPanel {
       case 'approve':
         if (m.gridDirty) return void vscode.window.showWarningMessage('Bảng cảnh còn thay đổi chưa lưu (● chưa lưu) — bấm Lưu trước rồi duyệt.');
         return this.approve(m.undo === true);
-      case 'saveResult':
-        return this.saveResult(m.result);
-      case 'logAttempt':
-        return this.logAttempt(m.a);
       case 'saveIdea':
         return this.saveIdea(m.values ?? {});  // khóa = số thứ tự ô trong form
       case 'saveSynopsis':
@@ -1204,63 +1229,6 @@ export class StepPanel {
     this.studio.refresh();
   }
 
-  private saveResult(r: { attempts?: string; chosen?: string; model?: string; note?: string }): void {
-    const rs = this.resolve();
-    const ep = rs && findEpisode(this.studio.model!, rs.target.ep);
-    const seg = findSegment(ep, rs?.target.seg);
-    if (!rs?.target.scene || !seg?.dir) return;
-    const pattern = this.studio.config!.project.segment.files['ket-qua'] ?? '{X}_ket-qua.md';
-    const file = path.join(seg.dir, pattern.replace(/\{X\}/g, seg.code));
-    const cur = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : undefined;
-    const n = Number(r.attempts);
-    const next = upsertResult(
-      cur,
-      `${seg.code} · ${seg.name}`,
-      {
-        scene: rs.target.scene,
-        attempts: Number.isFinite(n) && n > 0 ? n : undefined,
-        chosen: r.chosen ?? '',
-        model: r.model ?? '',
-        note: r.note ?? '',
-        updated: new Date().toISOString().slice(0, 10),
-      },
-      seg.scenes.map((s) => s.code),
-    );
-    fs.writeFileSync(file, next, 'utf8');
-    vscode.window.showInformationMessage(`Đã ghi kết quả ${rs.target.scene} vào ${this.studio.rel(file)}.`);
-    this.studio.refresh();
-  }
-
-  /** Sổ thử nghiệm: thêm một dòng "Nhật ký lần sinh" vào <X>_ket-qua.md */
-  private logAttempt(a: { variant?: string; model?: string; credit?: string; seconds?: string; marks?: string[]; usable?: string; note?: string }): void {
-    const rs = this.resolve();
-    const ep = rs && findEpisode(this.studio.model!, rs.target.ep);
-    const seg = findSegment(ep, rs?.target.seg);
-    if (!rs?.target.scene || !seg?.dir) return;
-    const pattern = this.studio.config!.project.segment.files['ket-qua'] ?? '{X}_ket-qua.md';
-    const file = path.join(seg.dir, pattern.replace(/\{X\}/g, seg.code));
-    const cur = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : undefined;
-    const n = (s?: string) => (s && Number.isFinite(Number(s.replace(',', '.'))) ? Number(s.replace(',', '.')) : undefined);
-    const next = appendAttempt(
-      cur,
-      `${seg.code} · ${seg.name}`,
-      {
-        scene: rs.target.scene,
-        variant: a.variant ?? '',
-        model: a.model ?? '',
-        credit: n(a.credit),
-        seconds: n(a.seconds),
-        marks: (a.marks ?? []).map((x) => parseMark(x) as Mark),
-        usable: parseMark(a.usable ?? ''),
-        note: a.note ?? '',
-      },
-      this.studio.config!.project.attemptLog?.criteria ?? [],
-    );
-    fs.writeFileSync(file, next, 'utf8');
-    vscode.window.showInformationMessage(`Đã ghi một lần sinh ${rs.target.scene} vào ${this.studio.rel(file)}.`);
-    this.studio.refresh();
-  }
-
   // ------------------------------------------------------------------ duyệt theo cấp
   private async approve(undo: boolean): Promise<void> {
     const model = this.studio.model;
@@ -1317,7 +1285,7 @@ export class StepPanel {
       <div id="body">
       <div id="editor"></div>
       <div id="gridHost" class="card" style="margin-top:8px" hidden>${GRID_BODY}</div>
-      <div id="media"></div>
+      <div id="media"></div>${REVIEW_BODY}
       <details id="relBox" style="margin-top:8px"><summary id="relSum"><b>File liên quan</b></summary>
       <div class="row" style="align-items:flex-start;gap:16px;margin-top:4px">
         <div class="col" style="flex:1 1 340px;min-width:280px">
@@ -1345,7 +1313,7 @@ export class StepPanel {
         <div id="recent"></div>
       </div>
       </div>${CHAT_BODY}`,
-      CLIENT_JS + gridClientJs(true) + CHAT_JS,
+      CLIENT_JS + gridClientJs(true) + CHAT_JS + REVIEW_JS,
     );
   }
 }
@@ -1364,11 +1332,6 @@ document.addEventListener('click', (e) => {
   if (sb) vscode.postMessage({ type: 'selectStep', id: sb.dataset.step });
   const ab = e.target.closest('[data-approve]');
   if (ab) vscode.postMessage({ type: 'approve', undo: ab.dataset.approve === 'undo', gridDirty: !!(window.gridDirty && window.gridDirty()) });
-  if (e.target.closest('#logAttempt')) vscode.postMessage({ type: 'logAttempt', a: {
-    variant: $('aVar').value, model: $('aModel').value, credit: $('aCredit').value, seconds: $('aSec').value,
-    marks: [...document.querySelectorAll('.aMark')].map((x) => x.value), usable: $('aUse').value, note: $('aNote').value } });
-  if (e.target.closest('#saveResult')) vscode.postMessage({ type: 'saveResult', result: {
-    attempts: $('rAttempts').value, chosen: $('rChosen').value, model: $('rModel').value, note: $('rNote').value } });
 });
 
 window.addEventListener('message', (e) => {
@@ -1395,24 +1358,6 @@ function renderMedia(md, scene) {
     + (md.renderOnly ? '<p class="muted">File <code>' + esc(scene) + '_R…</code> (clip, key frame) trong thư mục media và thư mục render tham chiếu (~/LS600_render/tham_chieu/&lt;tập&gt;). Render bằng script ▶ bên dưới.</p>'
       : '<div class="row"><button data-cmd="import">Nhập file… (đổi tên theo mã)</button><span class="muted">chép file tải về vào thư mục media, file gốc giữ nguyên</span></div>')
     + '<div class="row" style="align-items:flex-start;margin-top:8px">' + (items || '<span class="muted">Chưa có file nào mang mã ' + esc(scene) + '.</span>') + '</div>';
-  if (md.full) {
-    const r = md.result || {};
-    const nV = md.videos.length;
-    h += '<h2>Ghi kết quả</h2><table>'
-      + '<tr><th>Số lần sinh</th><td><input id="rAttempts" type="number" min="0" style="width:80px" value="' + esc(r.attempts ?? (nV || '')) + '"> <span class="muted">' + nV + ' file _V trong thư mục media</span></td></tr>'
-      + '<tr><th>Bản chốt</th><td><input id="rChosen" list="vList" size="30" value="' + esc(r.chosen) + '" placeholder="vd. V3 — hoặc để trống"><datalist id="vList">' + md.videos.map((v) => '<option value="' + esc(v) + '">').join('') + '</datalist></td></tr>'
-      + '<tr><th>Model video</th><td><input id="rModel" list="mList" size="30" value="' + esc(r.model) + '"><datalist id="mList"><option value="Seedance 2.0 mini"><option value="Seedance 2.0"><option value="Seedance 2.5"><option value="SeeDream 5.0 Pro"><option value="GPT Image 2.5"></datalist></td></tr>'
-      + '<tr><th>Lỗi / ghi chú</th><td><textarea id="rNote" style="min-height:48px">' + esc(r.note) + '</textarea></td></tr>'
-      + '</table><div class="row" style="margin-top:6px"><button id="saveResult">Lưu kết quả</button>' + (r.updated ? '<span class="muted">ghi lần cuối ' + esc(r.updated) + '</span>' : '') + '</div>';
-    const sel = (cls, id) => '<select' + (cls ? ' class="' + cls + '"' : '') + (id ? ' id="' + id + '"' : '') + '><option value=""></option><option value="✅">✅</option><option value="⚠️">⚠️</option><option value="❌">❌</option></select>';
-    h += '<h2>Ghi một lần sinh <span class="muted">— sổ thử nghiệm · đã ghi ' + (md.logged || 0) + ' lần cho ' + esc(scene) + ' · thống kê ở Trạng thái dự án</span></h2><table>'
-      + '<tr><th>Bản / model</th><td><input id="aVar" size="12" placeholder="vd. A, 3 cảnh"> <input id="aModel" list="mList" size="20" value="' + esc(r.model || 'Seedance 2.0 mini') + '"></td></tr>'
-      + '<tr><th>Credit · giây</th><td><input id="aCredit" type="number" min="0" style="width:80px" placeholder="credit"> <input id="aSec" type="number" min="0" step="0.5" style="width:70px" value="' + esc(md.seconds ?? '') + '"> s</td></tr>'
-      + (md.criteria || []).map((c, k) => '<tr><th>' + '①②③④⑤⑥⑦⑧⑨'[k] + ' ' + esc(c) + '</th><td>' + sel('aMark') + '</td></tr>').join('')
-      + '<tr><th>Dùng được?</th><td>' + sel('', 'aUse') + '</td></tr>'
-      + '<tr><th>Nhận xét</th><td><textarea id="aNote" style="min-height:40px"></textarea></td></tr>'
-      + '</table><div class="row" style="margin-top:6px"><button id="logAttempt">+ Ghi lần sinh</button></div>';
-  }
   return h;
 }
 

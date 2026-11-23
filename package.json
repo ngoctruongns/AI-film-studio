@@ -2,7 +2,7 @@
   "name": "ai-film-studio",
   "displayName": "AI Film Studio",
   "description": "Quản lý pipeline làm phim AI: kịch bản → phân đoạn → cảnh → hồ sơ cảnh → prompt ảnh/video. Mỗi việc một tab, chọn model AI cho từng bước, dashboard tiến độ.",
-  "version": "1.8.5",
+  "version": "1.8.7",
   "publisher": "ngoctruongns",
   "license": "UNLICENSED",
   "repository": {
@@ -345,6 +345,11 @@
           "type": "string",
           "default": "",
           "description": "Python 3 trên MÁY NÀY để chạy script render tham chiếu (vd. python, C:/Python312/python.exe). Để trống = python (Windows) / python3."
+        },
+        "aiFilmStudio.ffmpegPath": {
+          "type": "string",
+          "default": "",
+          "description": "ffmpeg trên MÁY NÀY để tách khung từ clip ở 🔁 vòng sửa clip (⑩ Tạo video), vd. /usr/bin/ffmpeg, C:/ffmpeg/bin/ffmpeg.exe — ffprobe nằm cùng thư mục. Để trống = ffmpeg / ffprobe trong PATH."
         },
         "aiFilmStudio.blenderHost": {
           "type": "string",

@@ -37,7 +37,11 @@ export class ClaudeCodeProvider implements Provider {
   constructor(private cliPath: string) {}
 
   complete(req: ChatRequest): Promise<ChatResult> {
-    const args = ['-p', '--output-format', 'json', '--tools', '', '--strict-mcp-config'];
+    // Có ảnh → stdin stream-json (một tin user gồm khối ảnh base64 + chữ); đầu ra stream-json, lấy dòng type=result (thử 20/11/2026)
+    const withImages = !!req.images?.length;
+    const args = withImages
+      ? ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--tools', '', '--strict-mcp-config']
+      : ['-p', '--output-format', 'json', '--tools', '', '--strict-mcp-config'];
     if (req.model.model) args.push('--model', req.model.model);
     if (req.system) args.push('--append-system-prompt', req.system);
     args.push(...(req.model.extraArgs ?? []));
@@ -57,7 +61,11 @@ export class ClaudeCodeProvider implements Provider {
         if (req.signal?.aborted) return reject(new Error('Đã hủy'));
         let j: any;
         try {
-          j = JSON.parse(out);
+          if (withImages) {
+            const lines = out.split('\n').filter((l) => l.trim());
+            j = lines.map((l) => { try { return JSON.parse(l); } catch { return undefined; } }).reverse().find((x) => x?.type === 'result');
+            if (!j) throw new Error('no result');
+          } else j = JSON.parse(out);
         } catch {
           return reject(new Error(`Claude CLI thoát mã ${code}: ${(err || out).slice(0, 800)}`));
         }
@@ -71,7 +79,16 @@ export class ClaudeCodeProvider implements Provider {
           costReported: j.total_cost_usd !== undefined,
         });
       });
-      child.stdin.end(req.prompt);
+      if (withImages) {
+        const content = [
+          ...req.images!.flatMap((im) => [
+            ...(im.label ? [{ type: 'text', text: im.label }] : []),
+            { type: 'image', source: { type: 'base64', media_type: im.mime, data: im.data } },
+          ]),
+          { type: 'text', text: req.prompt },
+        ];
+        child.stdin.end(JSON.stringify({ type: 'user', message: { role: 'user', content } }) + '\n');
+      } else child.stdin.end(req.prompt);
     });
   }
 }

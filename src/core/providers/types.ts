@@ -14,10 +14,20 @@ export interface ModelConfig {
   extraArgs?: string[];
 }
 
+/** Ảnh gửi kèm (khung cắt từ clip…) — base64, không có tiền tố data: */
+export interface ChatImage {
+  mime: string;
+  data: string;
+  /** nhãn đặt ngay trước ảnh (vd. "Khung 1 · EP01_F06_V1 · 0,6 s") */
+  label?: string;
+}
+
 export interface ChatRequest {
   model: ModelConfig;
   system: string;
   prompt: string;
+  /** ảnh gửi kèm — đặt TRƯỚC phần chữ của prompt */
+  images?: ChatImage[];
   /** Thư mục làm việc (gốc dự án) — claude-code đọc CLAUDE.md ở đây */
   cwd: string;
   apiKey?: string;

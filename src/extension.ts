@@ -1,4 +1,5 @@
 import { ChatController } from './ui/chat';
+import { ClipReviewController } from './ui/clipReview';
 import * as vscode from 'vscode';
 import { Scope } from './core/config';
 import { StepTarget } from './core/context';
@@ -16,6 +17,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const studio = new Studio(context);
   const models = new ModelRegistry(studio, context.secrets);
   ChatController.models = models;              // khung chat cuối mỗi trang dùng chung registry
+  ClipReviewController.models = models;        // 🔁 vòng sửa clip ở ⑩ dùng chung registry
   const diagnostics = vscode.languages.createDiagnosticCollection('ai-film-studio');
   context.subscriptions.push(studio, diagnostics);
 

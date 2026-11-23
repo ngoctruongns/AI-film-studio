@@ -18,7 +18,10 @@ export class GeminiProvider implements Provider {
         headers: { 'content-type': 'application/json', 'x-goog-api-key': req.apiKey },
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: req.system }] },
-          contents: [{ role: 'user', parts: [{ text: req.prompt }] }],
+          contents: [{ role: 'user', parts: [
+            ...(req.images ?? []).flatMap((im) => [...(im.label ? [{ text: im.label }] : []), { inlineData: { mimeType: im.mime, data: im.data } }]),
+            { text: req.prompt },
+          ] }],
           ...(req.model.maxOutputTokens ? { generationConfig: { maxOutputTokens: req.model.maxOutputTokens } } : {}),
         }),
       });

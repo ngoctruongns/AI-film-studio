@@ -13,6 +13,7 @@ import { nextEpisodeCode, numberReleases, slugify } from '../src/core/episodeLis
 import { episodeDuration, parseDuration, readIdea, writeIdea } from '../src/core/idea';
 import { isResource, listResources } from '../src/core/resources';
 import { lockedRows, protectSections, protectTable } from '../src/core/protect';
+import { buildReviewPrompt, parseReview, replaceSubsection, PROPOSAL_OPEN, PROPOSAL_CLOSE } from '../src/core/clipReview';
 
 const root = path.resolve(process.argv[2] ?? path.join(__dirname, '../../../../..'));
 const cfg = loadStudioConfig(root);
@@ -208,4 +209,16 @@ import { appendAttempt, attemptStats, parseAttempts } from '../src/core/attempts
   const okS = ps.text.includes('gốc A\n### Ghi chú [A]\nok') && ps.text.includes('AI viết lại B') && ps.text.includes('AI thêm C') && !ps.text.includes('AI viết lại A');
   console.log(`Giữ phần đã duyệt: bảng ${pt.restored.join(',')} ${okT ? '✓' : '✗ ' + pt.text} · mục ## [A] ${okS ? '✓' : '✗ ' + ps.text}`);
   if (!okT || !okS) process.exitCode = 1;
+
+  // 🔁 vòng sửa clip — tách đề xuất của AI, thay đúng tiểu mục video của đúng cảnh
+  const pf = ['# P', '', '## F05 · a · 5 s', '### Video · Seedance 2.0 · 5 s', 'cũ F05', '', '## F06 · b · 5 s', '### Ảnh 1 · `EP01_F06_I0`', 'ảnh', '',
+    '### ✅ Video · Seedance 2.0 mini → 2.0 · 5 s', '**Nạp — riêng (phân đoạn):** `EP01_F06_I0`', '```', 'cũ F06', '```', '', '### Video tham chiếu · phương án phụ · 5 s', 'ref F06', ''].join('\n');
+  const ans = `## Nhận xét\n- Khung 2: người đơ\n\n## Kết luận: SỬA\n\n${PROPOSAL_OPEN}\n### ✅ Video · Seedance 2.0 mini → 2.0 · 5 s\n**Nạp — riêng (phân đoạn):** \`EP01_F06_I0\`\n\`\`\`\nmới F06\n\`\`\`\n${PROPOSAL_CLOSE}\n`;
+  const pr = parseReview(ans);
+  const rep = pr.proposal ? replaceSubsection(pf, 'F06', '✅ Video · Seedance 2.0 mini → 2.0 · 5 s', pr.proposal) : undefined;
+  const bp = buildReviewPrompt({ scene: 'F06', frameLabels: ['V1 · 0,3 s'], criteria: ['không chữ lạ'], guides: [], history: [], note: 'người đơ' });
+  const okRv = pr.verdict === 'SỬA' && !pr.analysis.includes(PROPOSAL_OPEN) && !!rep && rep.includes('### Video · Seedance 2.0 mini → 2.0 · 5 s\n') && rep.includes('mới F06') && !rep.includes('cũ F06')
+    && rep.includes('cũ F05') && rep.includes('ref F06') && rep.includes('### Ảnh 1') && bp.includes(PROPOSAL_OPEN) && bp.includes('1. V1 · 0,3 s');
+  console.log(`Vòng sửa clip: tách đề xuất + thay tiểu mục ${okRv ? '✓' : '✗ ' + rep}`);
+  if (!okRv) process.exitCode = 1;
 }

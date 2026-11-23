@@ -76,11 +76,15 @@ function fakeLlm(): Promise<{ port: number; close: () => void }> {
     req.on('data', (d) => (body += d));
     req.on('end', () => {
       lastRequest = JSON.parse(body || '{}');
-      const prompt: string = lastRequest.messages?.[1]?.content ?? '';
+      const raw = lastRequest.messages?.[1]?.content ?? '';
+      // có ảnh → content là mảng khối (text + image_url)
+      const prompt: string = Array.isArray(raw) ? raw.filter((b: any) => b.type === 'text').map((b: any) => b.text).join('\n') : raw;
       let content = 'OK';
       // trả lại nội dung hiện tại + một dòng đánh dấu → kiểm được luồng diff / Nhận
       const cur = /<hien-tai path="[^"]*">\n([\s\S]*?)\n<\/hien-tai>/.exec(prompt);
-      if (prompt.startsWith('# ④ KỊCH BẢN CHI TIẾT + PHÂN ĐOẠN') || prompt.includes('\n# ④ KỊCH BẢN CHI TIẾT + PHÂN ĐOẠN'))
+      if (prompt.includes('# 🔁 ĐÁNH GIÁ CLIP → SỬA PROMPT VIDEO'))
+        content = '## Nhận xét\n- Khung 1: lính đứng như tượng → thêm động tác.\n\n## Kết luận: SỬA\n\n<<<TIEU-MUC\n### Video · Seedance 2.0 mini → 2.0 · 5 s\n**Cách:** ảnh → video (khung đầu `EP01_F06_I0`)\n**Nạp — riêng (phân đoạn):** `EP01_F06_I0`\n```\n@EP01_F06_I0 là khung hình đầu. SỬA-THỬ mọi người luôn cử động.\n```\nTIEU-MUC>>>';
+      else if (prompt.startsWith('# ④ KỊCH BẢN CHI TIẾT + PHÂN ĐOẠN') || prompt.includes('\n# ④ KỊCH BẢN CHI TIẾT + PHÂN ĐOẠN'))
         content = '<<<BEGIN>>>\n# KỊCH BẢN CHI TIẾT — thử\n\n## Phân đoạn\n\n| Thứ tự | Mã | Phân đoạn | ~Giây | Trạng thái |\n|---|---|---|---|---|\n| 1 | **A** | Mở đầu thử | 40 | ⬜ chưa duyệt |\n| 2 | **B** | Hội thề thử | 60 | ⬜ chưa duyệt |\n\n## [A] MỞ ĐẦU THỬ\nnội dung\n\n## [B] HỘI THỀ THỬ\nnội dung\n<<<END>>>';
       else if (prompt.includes('# ② KỊCH BẢN TÓM TẮT → CHIA TẬP') && cur) {
         // AI "sửa" cả tập ✅ (tool phải khôi phục) và thêm một tập MỚI cuối bảng
@@ -164,7 +168,7 @@ async function main() {
     { id: 'fake', provider: 'openai-compatible', model: 'fake-a', apiBase: `http://127.0.0.1:${llm.port}/v1` },
     { id: 'fake2', provider: 'openai-compatible', model: 'fake-b', apiBase: `http://127.0.0.1:${llm.port}/v1`, price: { input: 1, output: 2 } },
   ];
-  V.settingsStore['aiFilmStudio.stepModels'] = { 'chia-canh': 'fake', 'kich-ban-tap': 'fake', 'chia-tap': 'fake', 'dan-y-cac-tap': 'fake', 'dan-y': 'fake', chat: 'fake' };
+  V.settingsStore['aiFilmStudio.stepModels'] = { 'danh-gia-clip': 'fake', 'chia-canh': 'fake', 'kich-ban-tap': 'fake', 'chia-tap': 'fake', 'dan-y-cac-tap': 'fake', 'dan-y': 'fake', chat: 'fake' };
 
   const ext = require('../src/extension');
   const ctx = V.fakeContext(TOOL);
@@ -376,23 +380,49 @@ async function main() {
   await waitFor(() => /⑨ Tạo ảnh/.test(kq.$('#editor')?.textContent ?? ''), '⑨ F06: tab Tạo ảnh');
   const ed9 = kq.$('#editor')!;
   ok(/Render Blender/.test(ed9.textContent ?? '') && !!ed9.querySelector('img[src^="vscode-resource:"]'), '⑨ nguồn vào: ảnh render EP01_F06_R1_I0 hiện ảnh nhỏ');
-  ok(ed9.querySelectorAll('[data-pst="done"]').length === 2 && !/【Cảnh 1】/.test(ed9.textContent ?? ''), `⑨ chỉ 2 key frame, không có prompt video`);
-  ok(/Loại 1 · chung/.test(ed9.textContent ?? '') && /EP01_REF_DC_LINH_MINH/.test(ed9.textContent ?? ''), '⑨ ảnh nạp chia 2 loại');
+  ok(ed9.querySelectorAll('[data-pst="done"]').length === 1 && !/【Cảnh 1】/.test(ed9.textContent ?? ''), `⑨ chỉ 1 key frame, không có prompt video`);
+  ok(/Loại 1 · chung/.test(ed9.textContent ?? '') && /EP01_REF_LINH_MINH_4MAT/.test(ed9.textContent ?? ''), '⑨ ảnh nạp chia 2 loại');
   (ed9.querySelector('[data-pst="done"]') as HTMLElement).click();
   await kq.settle(10);
   const fPrompt = path.join(root, '04_PRODUCTION/EPISODES/EP01/phan-doan/F_tran-da-bang/F_prompt.md');
-  ok(/### ✅ Ảnh 1 · `EP01_F06_R1_I0`/.test(fs.readFileSync(fPrompt, 'utf8')), 'bấm "đạt" → tiêu đề "### ✅ Ảnh 1 …" trong F_prompt.md');
+  ok(/### ✅ Ảnh 1 · `EP01_F06_I0`/.test(fs.readFileSync(fPrompt, 'utf8')), 'bấm "đạt" → tiêu đề "### ✅ Ảnh 1 …" trong F_prompt.md');
   await waitFor(() => /✅ đạt/.test(kq.$('#editor')?.textContent ?? ''), '⑨ hiện ✅ đạt');
   (kq.$('[data-step="video"]') as HTMLElement).click();
   await kq.settle();
   await waitFor(() => /⑩ Tạo video/.test(kq.$('#editor')?.textContent ?? ''), '⑩ F06: tab Tạo video');
   const ed10 = kq.$('#editor')!;
   const rows = [...ed10.querySelectorAll('tr')].map((r) => r.textContent ?? '');
-  ok(rows.some((r) => /Loại 1 · chung/.test(r) && /EP01_REF_DON_DOI_THANG/.test(r)) && rows.some((r) => /Loại 2 · riêng/.test(r) && /EP01_F06_R1_I0/.test(r)), '⑩ ảnh nạp: chung = REF của tập · riêng = ảnh của cảnh');
+  ok(rows.some((r) => /Loại 1 · chung/.test(r) && /EP01_REF_DON_DOI_THANG/.test(r)) && rows.some((r) => /Loại 2 · riêng/.test(r) && /EP01_F06_I0/.test(r)), '⑩ ảnh nạp: chung = REF của tập · riêng = ảnh của cảnh');
   ok(!/⚠ chưa nạp/.test(ed10.textContent ?? ''), '⑩ video nạp đủ ảnh ⑨');
   (ed10.querySelector('[data-copy]') as HTMLElement).click();
   await kq.settle();
-  ok(/^@EP01_F06_R1_I0 là khung hình đầu/.test(V.clipboard.text ?? ''), `📋 chép prompt video → ${(V.clipboard.text ?? '').slice(0, 40)}`);
+  ok(/^@EP01_F06_I0 là khung hình đầu/.test(V.clipboard.text ?? ''), `📋 chép prompt video → ${(V.clipboard.text ?? '').slice(0, 40)}`);
+
+  console.log('\n[7b] ⑩ 🔁 vòng sửa clip (20/11/2026 — thay Ghi kết quả / Ghi một lần sinh)');
+  ok(!kq.$('#saveResult') && !kq.$('#logAttempt') && !/Ghi một lần sinh/.test(kq.$('#media')?.textContent ?? ''), 'bỏ "Ghi kết quả" + "Ghi một lần sinh"');
+  fs.mkdirSync(path.join(media, 'EP01', 'F'), { recursive: true });
+  fs.writeFileSync(path.join(media, 'EP01', 'F', 'EP01_F06_V1.mp4'), 'x');
+  await V.commands.executeCommand('aiFilmStudio.refresh');
+  await kq.settle(10);
+  await waitFor(() => !(kq.$('#review') as any)?.hidden && /EP01_F06_V1/.test(kq.$('#rvVideos')?.textContent ?? ''), '🔁 hiện ở ⑩, thấy clip EP01_F06_V1');
+  ok(/EP01_F06_V2\.mp4/.test(kq.$('#rvDest')?.textContent ?? ''), `chỉ chỗ đặt clip mới: ${(kq.$('#rvDest')?.textContent ?? '').slice(0, 90)}`);
+  const png = 'data:image/png;base64,' + Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108020000009077053e0000000c4944415408d763f8cfc00000030101009a6a2e0c0000000049454e44ae426082', 'hex').toString('base64');
+  (kq.dom!.window as any).eval(`vscode.postMessage({ __review: true, type: 'rvAddImage', data: '${png}', name: 'khung.png' })`);
+  await kq.settle(10);
+  await waitFor(() => kq.$$('#rvFrames img').length === 1, 'dán ảnh → 1 khung');
+  ok(/Video · Seedance 2\.0 mini/.test((kq.$('#rvPart') as HTMLSelectElement).value), `chọn tiểu mục video: ${(kq.$('#rvPart') as HTMLSelectElement).value}`);
+  (kq.$('#rvText') as HTMLTextAreaElement).value = 'lính đứng như tượng';
+  (kq.$('#rvSend') as HTMLElement).click();
+  await kq.settle(20);
+  await waitFor(() => /SỬA/.test(kq.$('#rvLog')?.textContent ?? '') && !!kq.$('.rvApply'), 'AI nhận xét + đề xuất tiểu mục');
+  const um = lastRequest.messages?.[1]?.content;
+  ok(Array.isArray(um) && um.some((b: any) => b.type === 'image_url') && um.some((b: any) => b.type === 'text' && /lính đứng như tượng/.test(b.text)), 'gửi AI: ảnh khung + vấn đề + prompt của cảnh');
+  (kq.$('.rvApply') as HTMLElement).click();
+  await kq.settle(10);
+  const fp2 = fs.readFileSync(fPrompt, 'utf8');
+  const f06 = fp2.slice(fp2.indexOf('## F06'), fp2.indexOf('## F07'));
+  ok(f06.includes('SỬA-THỬ') && f06.includes('### Video tham chiếu') && f06.includes('### ✅ Ảnh 1') && !fp2.slice(0, fp2.indexOf('## F06')).includes('SỬA-THỬ'), 'Áp vào → thay đúng tiểu mục video của F06, giữ ảnh + video tham chiếu');
+  await waitFor(() => /đã áp vào file/.test(kq.$('#rvLog')?.textContent ?? ''), 'log ghi đã áp');
 
   console.log('\n[9] Lệnh quản lý');
   V.answers.push({ kind: 'info', value: 'Ghi' });
@@ -453,7 +483,26 @@ async function main() {
   (r3.querySelector('[data-cmd="refRender"]') as HTMLElement).click();
   await bp.settle(10);
   const rt = V.terminals[V.terminals.length - 1];
-  ok(/^Render tham chiếu · EP01: python3? 04_PRODUCTION\/BLENDER\/tools\/render_tham_chieu.py EP01 --chi F02_R3 --phan clip/.test(rt), `▶ render F02_R3 → ${rt}`);
+  ok(/^Render tham chiếu · EP01: python3? 04_PRODUCTION\/BLENDER\/tools\/render_tham_chieu.py EP01 --chi F02_R4 --phan clip/.test(rt), `▶ render F02_R4 → ${rt}`);
+  // 🗑 xóa thay "render lại" (23/11/2026): file giả cho F02_R4 (chỉ khi chưa có file thật) → nút xóa → hỏi → mất file → lại ▶ render
+  {
+    const outDir = bp.$('#rsub code')!.textContent!;
+    const fake = path.join(outDir, 'clip', 'EP01_F02_R4.mp4');
+    if (fs.existsSync(fake)) console.log('  · bỏ qua thử nút xóa — đã có file thật ' + fake);
+    else {
+      fs.mkdirSync(path.dirname(fake), { recursive: true });
+      fs.writeFileSync(fake, 'gia');
+      (bp.$('[data-cmd="refReload"]') as HTMLElement).click();
+      const row = () => bp.$$('#refs tr').find((r) => r.children[0]?.textContent === 'F02_R4')!;
+      await waitFor(() => !!row()?.querySelector('[data-cmd="refDelete"]'), `F02_R4 có file → nút xóa: ${row()?.textContent}`);
+      ok(!row().textContent!.includes('render lại'), 'không còn nút render lại');
+      V.answers.push({ kind: 'warn', value: 'Xóa' });
+      (row().querySelector('[data-cmd="refDelete"]') as HTMLElement).click();
+      await waitFor(() => !fs.existsSync(fake), 'bấm xóa → file mất');
+      await waitFor(() => !!row()?.querySelector('[data-cmd="refRender"]'), `xóa xong → lại ▶ render: ${row()?.textContent}`);
+      ok(bp.$('#status')!.textContent!.includes('đã xóa EP01_F02_R4.mp4'), `trạng thái: ${bp.$('#status')!.textContent}`);
+    }
+  }
   (bp.$$('#shots [data-cmd="refRender"]')[0] as HTMLElement).click();
   await bp.settle(10);
   ok(/--chi \w+ --phan anh,clip,key$/.test(V.terminals[V.terminals.length - 1]), `bảng shot ▶ tham chiếu → ${V.terminals[V.terminals.length - 1]}`);
