@@ -8,7 +8,7 @@ import { applySelect, columnIndex, findSection, findTable, replaceSection, strip
 import { scanBlender } from './blender';
 import { readRuns } from './runs';
 import { ideaVars } from './idea';
-import { refReport, refReportText } from './references';
+import { projectRefReport, refReport, refReportText } from './references';
 import { Placeholders, ProjectModel, fill, findEpisode, findScene, findSegment, placeholdersFor } from './scanner';
 
 export interface StepTarget {
@@ -218,6 +218,10 @@ export function buildPrompt(model: ProjectModel, rs: ResolvedStep, request: stri
   if (rs.step.view?.includes('refs')) {
     const ep = findEpisode(model, rs.target.ep);
     if (ep) vars.refReport = refReportText(refReport(model.config.root, ep, (model.config.project.scenePrompts?.shared ?? []).map((f) => f.replace('{episodeDir}', ep.relDir)), []));
+    else vars.refReport = refReportText(projectRefReport(model.config.root, model.episodes, model.config.project.projectRefs, []));
+    // tên file ảnh: tập "EP01_REF_<TÊN>" · dự án "REF_<TÊN>" (1.9.3)
+    vars.refPrefix = ep ? `${ep.id}_REF_` : 'REF_';
+    vars.refScope = ep ? `tập ${ep.id}` : 'cấp dự án — ảnh dùng từ hai tập trở lên';
   }
   const body = tpl.replace(/\{\{(\w+)\}\}/g, (all, k) => vars[k] ?? all);
 

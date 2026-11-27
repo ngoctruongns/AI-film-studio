@@ -84,7 +84,8 @@ export function parseWebPart(title: string, body: string, registry: LinkRow[] = 
   if (!own.length && code) own = [{ name: code }];
   for (const x of own) {
     const r = registry.find((k) => k.file.replace(/\.[a-z0-9]+$/i, '') === x.name);
-    if (r) Object.assign(x, { file: x.file ?? r.file, url: x.url ?? r.url, page: x.page ?? r.page, license: r.license });
+    // sổ CSV là gốc (1.9.3): có link trong sổ thì thắng dòng Tải của tiểu mục
+    if (r) Object.assign(x, { file: r.file || x.file, url: r.url ?? x.url, page: r.page ?? x.page, license: r.license });
   }
   return { code, desc, files: own, fields };
 }

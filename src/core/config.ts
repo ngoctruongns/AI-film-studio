@@ -112,6 +112,8 @@ export interface ProjectConfig {
   scenePrompts?: import('./scenePrompts').ScenePromptConfig;
   /** 🌐 ảnh mạng: sổ link CSV · thư mục tải về · bề rộng tối đa ảnh Commons — core/webAssets.ts (1.9.2) */
   webAssets?: import('./webAssets').WebAssetConfig;
+  /** 📦 ảnh tham chiếu cấp dự án REF_<TÊN> — danh bạ + file prompt (mặc định 03_ART/tham-chieu/) — core/references.ts (1.9.3) */
+  projectRefs?: import('./references').ProjectRefConfig;
   forbiddenWords?: string[];
   /** soát prompt video — core/promptLint.ts */
   promptLint?: PromptLintConfig;
@@ -166,8 +168,9 @@ export interface StepSpec {
   /** Phần giao diện thêm trong tab: media = lưới ảnh/clip + ghi kết quả · grid = lưới bảng cảnh ngay trong tab ·
    *  idea = form ý tưởng + phong cách · synopsis = sửa kịch bản tóm tắt + danh sách tập ·
    *  outline = sửa dàn ý tập (file đầu vào thứ nhất) · section = sửa mục đầu ra (kịch bản phân đoạn) · lines = lưới bảng lời trong tab ·
-   *  prompts = prompt cảnh + ảnh dùng chung, nút chép · render = key frame / clip render + ảnh render của cảnh · segments = bảng phân đoạn của tập: duyệt từng dòng + "Phân cảnh" */
-  view?: ('anh' | 'video' | 'media' | 'grid' | 'lines' | 'tik' | 'idea' | 'synopsis' | 'outline' | 'outlines' | 'segments' | 'section' | 'prompts' | 'render' | 'refs')[];
+   *  prompts = prompt cảnh + ảnh dùng chung, nút chép · render = key frame / clip render + ảnh render của cảnh · segments = bảng phân đoạn của tập: duyệt từng dòng + "Phân cảnh" ·
+   *  refs = ảnh tham chiếu dùng chung (tập: EPxx_REF_ · dự án: REF_) · resources = ngăn 🌐 tài nguyên mạng ảnh / video / âm thanh (sổ link CSV) */
+  view?: ('anh' | 'video' | 'media' | 'grid' | 'lines' | 'tik' | 'idea' | 'synopsis' | 'outline' | 'outlines' | 'segments' | 'section' | 'prompts' | 'render' | 'refs' | 'resources')[];
   /** nút chuyển sang bước sau và chạy AI luôn, vd. ③ Dàn ý → "Tạo phân đoạn" → ④ */
   next?: { step: string; label: string };
   /** AI chỉ tạo lại cái CHƯA duyệt: sau khi AI trả bản đề xuất, tool khôi phục nguyên văn phần đã duyệt (core/protect.ts).

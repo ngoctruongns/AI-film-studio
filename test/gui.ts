@@ -176,7 +176,7 @@ async function main() {
     { id: 'fake', provider: 'openai-compatible', model: 'fake-a', apiBase: `http://127.0.0.1:${llm.port}/v1` },
     { id: 'fake2', provider: 'openai-compatible', model: 'fake-b', apiBase: `http://127.0.0.1:${llm.port}/v1`, price: { input: 1, output: 2 } },
   ];
-  V.settingsStore['aiFilmStudio.stepModels'] = { 'danh-gia-clip': 'fake', 'chia-canh': 'fake', 'kich-ban-tap': 'fake', 'chia-tap': 'fake', 'dan-y-cac-tap': 'fake', 'dan-y': 'fake', chat: 'fake', 'y-tuong': 'fake', 'tham-chieu': 'fake' };
+  V.settingsStore['aiFilmStudio.stepModels'] = { 'danh-gia-clip': 'fake', 'chia-canh': 'fake', 'kich-ban-tap': 'fake', 'chia-tap': 'fake', 'dan-y-cac-tap': 'fake', 'dan-y': 'fake', chat: 'fake', 'y-tuong': 'fake', 'tham-chieu': 'fake', 'tai-nguyen': 'fake' };
 
   const ext = require('../src/extension');
   const ctx = V.fakeContext(TOOL);
@@ -600,8 +600,8 @@ async function main() {
   ok(/\*\*J02\*\*[^\n]*\| ⬜[^|]*\|\s*$/m.test(fs.readFileSync(jFile, 'utf8')), 'xem lại → ⬜ chưa duyệt');
 
   console.log('\n[13] Trạng thái · Tài nguyên · Ý tưởng – phong cách · danh sách tập');
-  const r0 = tree.getChildren().slice(0, 4).map((n: any) => tree.getTreeItem(n).label);
-  ok(r0.join(' | ') === 'Trạng thái dự án | Tài liệu hướng dẫn | Tài nguyên dự án | Ý tưởng – phong cách', `gốc cây: ${r0.join(' | ')}`);
+  const r0 = tree.getChildren().slice(0, 5).map((n: any) => tree.getTreeItem(n).label);
+  ok(r0.join(' | ') === 'Trạng thái dự án | Tài liệu hướng dẫn | 📚 Tài liệu dự án | 📦 Tài nguyên dự án | Ý tưởng – phong cách', `gốc cây: ${r0.join(' | ')}`);
   const top = tree.getChildren();
   ok(top[0].kind === 'dashboard' && top[1].kind === 'guides' && tree.getTreeItem(top[1]).label === 'Tài liệu hướng dẫn', 'khung trái: 📖 Tài liệu hướng dẫn ngay dưới Trạng thái dự án');
   const gGroups = tree.getChildren(top[1]);
@@ -706,7 +706,7 @@ async function main() {
   console.log('\n[13c] Tập: 🖼 Ảnh tham chiếu dùng chung (1.9.0)');
   const epNode = tree.getChildren().find((n: any) => n.kind === 'episode' && n.ep.id === 'EP01');
   const refNode = tree.getChildren(epNode).find((n: any) => n.kind === 'refs');
-  ok(!!refNode && /Ảnh tham chiếu/.test(String(tree.getTreeItem(refNode).label)), 'cây: nút 🖼 Ảnh tham chiếu dưới tập');
+  ok(!!refNode && /Tài nguyên tập/.test(String(tree.getTreeItem(refNode).label)), 'cây: nút 📦 Tài nguyên tập dưới tập (1.9.3 — thay 🖼 Ảnh tham chiếu)');
   V.commands.executeCommand('aiFilmStudio.openStep', 'tham-chieu', { ep: 'EP01' });
   await sleep(50);
   const rf = V.panels.filter((p) => p.viewType === 'aiFilmStudio.step').pop()!;
@@ -728,6 +728,46 @@ async function main() {
   await rf.settle(10);
   const apRef = fs.readFileSync(path.join(root, '04_PRODUCTION/EPISODES/EP01/tham-chieu/anh-tham-chieu_prompt.md'), 'utf8');
   ok(/## Bổ sung — AI[\s\S]*prompt thử NGHE_TONG/.test(apRef) && /## A · Nhân vật/.test(apRef), 'Nhận → khối mới vào mục "Bổ sung — AI", phần cũ giữ nguyên');
+
+  console.log('\n[13d] 📦 Tài nguyên tập — ngăn 🌐 ảnh · video · âm thanh: ＋ thêm link → ⬇ tải → 🗑 (1.9.3)');
+  ok(!!rf.$('.resTab[data-t="ref"]') && !!rf.$('.resTab[data-t="render"]'), 'ba ngăn: 🖼 Ảnh tham chiếu · 🌐 Tài nguyên mạng · 🧊 Render');
+  (rf.$('.resTab[data-t="lib"]') as HTMLElement).click();
+  await waitFor(() => rf.$('#libTable'), 'ngăn 🌐: bảng tài nguyên của tập');
+  ok(/EP01_A09_W1/.test(rf.$('#libTable')!.textContent ?? '') && /chưa vào sổ/.test(rf.$('#libTable')!.textContent ?? ''), 'ảnh mạng các cảnh lên bảng · dòng chỉ có ở prompt báo "chưa vào sổ"');
+  (rf.$('#libAddT') as HTMLElement).click();
+  const libSet = (k: string, v: string) => { (rf.$(`.libF[data-k="${k}"]`) as HTMLInputElement).value = v; };
+  libSet('file', 'EP01_B02_A1.mp3'); libSet('url', `http://127.0.0.1:${llm.port}/tieng-trong.mp3`); libSet('license', 'CC0'); libSet('usedFor', 'B02 trống trận');
+  (rf.$('#libAddOk') as HTMLElement).click();
+  await rf.settle(10);
+  const csvNow = fs.readFileSync(path.join(root, '01_RESEARCH/tai-nguyen-mang.csv'), 'utf8');
+  ok(/^EP01_B02_A1\.mp3,http:\/\/127\.0\.0\.1:\d+\/tieng-trong\.mp3,,CC0,B02 trống trận,$/m.test(csvNow), '＋ Thêm link → một dòng mới trong sổ CSV');
+  const aRow = () => [...rf.$$('#libTable tr')].find((r) => (r.textContent ?? '').includes('EP01_B02_A1'));
+  await waitFor(() => aRow() && /âm thanh/.test(aRow()!.textContent ?? ''), 'dòng âm thanh 🔊 lên bảng');
+  (rf.$('.libK[data-k="am"]') as HTMLElement).click();
+  ok(rf.$$('.libRow').filter((r) => !(r as HTMLElement).hidden).length === 1, 'lọc 🔊 âm thanh → chỉ còn 1 dòng');
+  (aRow()!.querySelector('.libDl') as HTMLElement).click();
+  const mp3 = path.join(root, '99_INBOX/tai-nguyen-mang/EP01_B02_A1.mp3');
+  await waitFor(() => fs.existsSync(mp3) && aRow()?.querySelector('audio'), '⬇ tải → file .mp3 vào 99_INBOX/tai-nguyen-mang/ + trình phát âm thanh');
+  V.answers.push({ kind: 'warn', value: 'Xóa' });
+  (aRow()!.querySelector('.libRm') as HTMLElement).click();
+  await waitFor(() => !fs.existsSync(mp3), '🗑 xóa (hỏi trước) → file mất');
+  ok(fs.readFileSync(path.join(root, '01_RESEARCH/tai-nguyen-mang.csv'), 'utf8').includes('EP01_B02_A1.mp3'), 'xóa file không xóa dòng sổ');
+
+  console.log('\n[13e] 📦 Tài nguyên dự án — ảnh REF_ cấp dự án · sổ link không thuộc tập · theo tập (1.9.3)');
+  const libNode = tree.getChildren().find((n: any) => n.kind === 'library');
+  ok(!!libNode && /Tài nguyên dự án/.test(String(tree.getTreeItem(libNode).label)), 'cây: nút 📦 Tài nguyên dự án');
+  const docNode = tree.getChildren().find((n: any) => n.kind === 'resources');
+  ok(/Tài liệu dự án/.test(String(tree.getTreeItem(docNode).label)), 'mục tài liệu .md đổi tên 📚 Tài liệu dự án');
+  fs.appendFileSync(path.join(root, '01_RESEARCH/tai-nguyen-mang.csv'), `REF_W_AO_GIAO_LINH.jpg,http://127.0.0.1:${llm.port}/ao.jpg,,PD,trang phục,\n`);
+  V.commands.executeCommand('aiFilmStudio.openStep', 'tai-nguyen', {});
+  await sleep(50);
+  const pr = V.panels.filter((p) => p.viewType === 'aiFilmStudio.step' && !p.disposed).find((p) => p.$('[data-step="y-tuong"]'))!;
+  await pr.settle();
+  await waitFor(() => /cấp dự án/.test(pr.$('#editor')?.textContent ?? ''), 'tab dự án: ngăn 🖼 ảnh REF_ cấp dự án');
+  (pr.$('.resTab[data-t="lib"]') as HTMLElement).click();
+  await waitFor(() => /REF_W_AO_GIAO_LINH/.test(pr.$('#libTable')?.textContent ?? '') && !/EP01_B02_A1/.test(pr.$('#libTable')?.textContent ?? ''), 'ngăn 🌐 dự án: chỉ dòng không mang mã tập');
+  (pr.$('.resTab[data-t="eps"]') as HTMLElement).click();
+  ok(/EP01/.test(pr.$('#editor')!.textContent ?? '') && !!pr.$('.libEp'), 'ngăn 📊 Theo tập: EP01 + nút mở 📦 tập');
 
   console.log('\n[13b] Dự án: ③ Dàn ý mọi tập — chọn tập, sửa, duyệt');
   ok(!pp.$('[data-step="ket-thuc-phien"]'), 'không còn bước Kết thúc phiên');

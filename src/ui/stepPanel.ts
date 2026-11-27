@@ -15,7 +15,8 @@ import { episodeLabel, fill, findEpisode, findScene, findSegment } from '../core
 import { episodeDuration, parseSuggestions, readIdea, suggestLabel, suggestPrompt, writeIdea } from '../core/idea';
 import { outlineStatus, stripOutlineStatus, withOutlineStatus } from '../core/outline';
 import { isResource } from '../core/resources';
-import { normRef, protectRefBlocks, refPromptCode, refReport, refReportText } from '../core/references';
+import { PROJECT_REF_DEFAULTS, normRef, projectRefReport, protectRefBlocks, refPromptCode, refReport, refReportText } from '../core/references';
+import { LIBRARY_JS, LibraryController } from './libraryView';
 import { WEB_DEFAULTS, downloadFile, downloadUrl, parseWebPart, readLinkRegistry } from '../core/webAssets';
 import { scenePrompts } from '../core/scenePrompts';
 import { TableProtect, lockedRows, protectSections, protectTable } from '../core/protect';
@@ -70,6 +71,8 @@ export class StepPanel {
   private chat: ChatController;
   /** 🔁 vòng sửa clip — chỉ hiện ở ⑩ Tạo video */
   private review: ClipReviewController;
+  /** 📦 ngăn tài nguyên mạng (ảnh · video · âm thanh) — tab Tài nguyên tập / dự án */
+  private lib: LibraryController;
   private shown?: number;
   /** lưới bảng cảnh nằm trong tab (bước ⑥ Phân cảnh) */
   private gridCtl?: GridController;
@@ -123,6 +126,7 @@ export class StepPanel {
     StepPanel.panels.set(key, this);
     this.chat = new ChatController(studio, key, (m) => this.panel.webview.postMessage(m), () => this.chatContext());
     this.review = new ClipReviewController(studio, panel.webview, () => this.reviewContext(), () => this.videoParts());
+    this.lib = new LibraryController(studio, panel.webview, () => this.post());
     if (!state.stepId || !this.steps().some((x) => x.id === state.stepId)) state.stepId = this.steps()[0]?.id;
     panel.webview.options = { enableScripts: true, localResourceRoots: StepPanel.roots(studio) };
     // đăng ký nhận tin TRƯỚC khi gán html — tin 'ready' của webview không bị lỡ
@@ -495,6 +499,7 @@ export class StepPanel {
       }
       return this.gridCtl.onMessage(m);
     }
+    if (String(m.type).startsWith('lib') && (await this.lib.handle(m, this.state.target.ep))) return;
     switch (m.type) {
       case 'webDownload':
         return this.webDownload(String(m.code));
@@ -804,6 +809,8 @@ export class StepPanel {
     rec.status = 'applied';
     writeRun(this.studio.root!, rec);
     vscode.window.showInformationMessage(`Đã ghi ${rs.output.rel} (bản của ${rec.modelId}). Xem bằng git diff — tool không git add.`);
+    // ⑨: link ảnh mạng AI ghi ở tiểu mục → vào sổ link CSV (sổ là gốc — 1.9.3)
+    if (rs.step.output?.part === 'anh' && rs.target.ep) this.lib.sync(rs.target.ep, true);
     // ② Chia tập: xóa tập ❌ bỏ, cấp mã cho tập MỚI, đánh lại TAP
     if (rs.step.protect === 'episodes') {
       const f = finalizeEpisodeList(this.studio);
@@ -913,9 +920,9 @@ export class StepPanel {
     }
     const original = rs.output?.exists ? fs.readFileSync(rs.output.abs, 'utf8') : '';
     if (!original) return none;
-    if (kind === 'refs' && ep) {
+    if (kind === 'refs') {
       // ảnh ✅ trong danh bạ: khối prompt giữ nguyên văn (D-29)
-      const rep = this.refData(ep);
+      const rep = this.refData(ep || undefined);
       const codes = rep ? rep.rows.filter((r) => r.entry && parseStatus(r.entry.status, p.status) === 'done').map((r) => r.name) : [];
       return { codes, apply: (t) => protectRefBlocks(original, t, codes) };
     }
@@ -1027,10 +1034,12 @@ export class StepPanel {
   }
 
   // ------------------------------------------------------------------ 🖼 ảnh tham chiếu dùng chung của tập (core/references.ts)
-  private refData(ep: NonNullable<ReturnType<StepPanel['nodes']>['ep']>) {
+  /** ep không có = cấp dự án: ảnh REF_<TÊN> (1.9.3) */
+  private refData(ep?: NonNullable<ReturnType<StepPanel['nodes']>['ep']>) {
     const p = this.studio.model?.config.project;
     const rs = this.resolve();
     if (!p || !rs) return undefined;
+    if (!ep) return projectRefReport(this.studio.root!, this.studio.model!.episodes, p.projectRefs, this.mediaDirs(rs).map((d) => d.dir));
     const shared = (p.scenePrompts?.shared ?? []).map((f) => f.replace('{episodeDir}', ep.relDir));
     return refReport(this.studio.root!, ep, shared, this.mediaDirs(rs).map((d) => d.dir), p.scenePrompts?.aliasPrefixes);
   }
@@ -1038,9 +1047,10 @@ export class StepPanel {
   private refsVm() {
     const { ep } = this.nodes();
     const p = this.studio.model?.config.project;
-    if (!ep || !p) return undefined;
-    const rep = this.refData(ep);
+    if (!p) return undefined;
+    const rep = this.refData(ep || undefined);
     if (!rep) return undefined;
+    const view = this.resolve()?.step.view ?? [];
     const img = (abs: string) => this.panel.webview.asWebviewUri(vscode.Uri.file(abs)).toString();
     const rows = rep.rows.map((r) => ({
       name: r.name,
@@ -1059,8 +1069,11 @@ export class StepPanel {
     const live = rep.rows.filter((r) => !r.entry?.dropped);
     return {
       kind: 'refs',
-      ep: ep.id,
-      registry: rep.registryFile,
+      ep: ep ? ep.id : '',
+      prefix: ep ? `${ep.id}_REF_` : 'REF_',
+      registry: rep.registryFile ?? (ep ? undefined : { ...PROJECT_REF_DEFAULTS, ...(p.projectRefs ?? {}) }.registry),
+      registryMissing: !rep.registryFile,
+      lib: view.includes('resources') ? this.lib.vm(ep ? ep.id : undefined) : undefined,
       promptFiles: rep.promptFiles.filter((f) => this.studio.exists(f)),
       rows,
       issues: rep.issues,
@@ -1073,9 +1086,15 @@ export class StepPanel {
   /** ghi tên ảnh cảnh đang nạp mà danh bạ chưa có vào bảng "## Bổ sung (tool)" cuối danh bạ — người điền tiếp Là gì */
   private refAddMissing(): void {
     const { ep } = this.nodes();
-    const file = ep?.files['references'];
-    const rep = ep && this.refData(ep);
-    if (!ep || !file || !rep) return void vscode.window.showWarningMessage('Tập chưa có danh bạ tham chiếu (tham-chieu/danh-ba-tham-chieu.md).');
+    const p = this.studio.model?.config.project;
+    // cấp dự án: danh bạ 03_ART/tham-chieu/danh-ba-tham-chieu.md — chưa có thì tạo (1.9.3)
+    const file = ep ? ep.files['references'] : this.studio.abs({ ...PROJECT_REF_DEFAULTS, ...(p?.projectRefs ?? {}) }.registry);
+    if (!ep && file && !fs.existsSync(file)) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, '# Danh bạ ảnh tham chiếu cấp DỰ ÁN — `REF_<TÊN>`\n\nẢnh dùng từ **hai tập trở lên** (QUY-UOC-MA-SO §2). Prompt ở `anh-tham-chieu_prompt.md` cùng thư mục. Ảnh của riêng một tập vẫn `EP<nn>_REF_<TÊN>` ở danh bạ của tập.\n', 'utf8');
+    }
+    const rep = this.refData(ep || undefined);
+    if (!file || !rep) return void vscode.window.showWarningMessage('Tập chưa có danh bạ tham chiếu (tham-chieu/danh-ba-tham-chieu.md).');
     const miss = rep.rows.filter((r) => !r.entry && r.usedIn.length);
     if (!miss.length) return void vscode.window.showInformationMessage('Danh bạ đã đủ mọi ảnh các cảnh đang nạp.');
     let t = fs.readFileSync(file, 'utf8').replace(/\s*$/, '\n');
@@ -1491,7 +1510,7 @@ export class StepPanel {
         <div id="recent"></div>
       </div>
       </div>${CHAT_BODY}`,
-      CLIENT_JS + gridClientJs(true) + CHAT_JS + REVIEW_JS,
+      CLIENT_JS + LIBRARY_JS + gridClientJs(true) + CHAT_JS + REVIEW_JS,
     );
   }
 }
@@ -1623,7 +1642,14 @@ function renderEditor(ed) {
       + '<button id="phanCanh" title="phân đoạn đã duyệt mà chưa có cảnh → tool tạo mục con + AI chia cảnh">✨ Phân cảnh</button><span class="muted">tạo mục con cho phân đoạn đã duyệt + AI chia cảnh luôn</span></div>';
     return;
   }
-  if (ed.kind === 'refs') { $('editor').innerHTML = refsHtml(ed); return; }
+  if (ed.kind === 'refs') {
+    // giữ form ＋ Thêm link đang mở + chữ đã gõ khi bảng vẽ lại (đang tải, file đổi)
+    const fm = $('libForm'), keep = fm && !fm.hidden ? [...document.querySelectorAll('.libF')].map((x) => x.value) : null;
+    $('editor').innerHTML = refsHtml(ed);
+    if (keep && $('libForm')) { $('libForm').hidden = false; document.querySelectorAll('.libF').forEach((x, i) => { x.value = keep[i]; }); }
+    libApplyFilter();
+    return;
+  }
   if (ed.kind === 'idea') {
     $('editor').innerHTML = '<p class="muted">Lưu vào <a data-open="' + esc(ed.file) + '">' + esc(ed.file) + '</a> — AI đọc file này ở các bước sau.</p><table style="width:100%">'
       + ed.fields.map((f, k) => {
@@ -1759,10 +1785,28 @@ document.addEventListener('click', (e) => {
   if (c) vscode.postMessage({ type: 'copy', text: copyText[c.dataset.copy], label: c.dataset.label });
 });
 // 🖼 ảnh tham chiếu dùng chung của tập (1.9.0)
+// 📦 Tài nguyên tập / dự án (1.9.3): ngăn 🖼 Ảnh tham chiếu · 🌐 Tài nguyên mạng · 🧊 Render (tập) / 📊 Theo tập (dự án)
+let resTab = 'ref', lastRefsEd = null;
 function refsHtml(ed) {
+  lastRefsEd = ed;
+  if (!ed.lib) return refsBody(ed);
+  const tabs = [['ref', '🖼 Ảnh tham chiếu ' + ed.prefix + '… (' + ed.stats.total + ')'], ['lib', '🌐 Tài nguyên mạng — ảnh · video · âm thanh (' + ed.lib.rows.length + ')'],
+    ed.lib.scope === 'ep' ? ['render', '🧊 Render'] : ['eps', '📊 Theo tập']];
+  const bar = '<h2>📦 Tài nguyên ' + (ed.ep ? 'tập ' + esc(ed.ep) : 'dự án') + '</h2><div class="row" style="gap:4px;margin-bottom:6px">'
+    + tabs.map((t) => '<button class="' + (resTab === t[0] ? '' : 'sec ') + 'resTab" data-t="' + t[0] + '">' + esc(t[1]) + '</button>').join('') + '</div>';
+  if (resTab === 'lib') return bar + libHtml(ed.lib);
+  if (resTab === 'eps') return bar + libEpsHtml(ed.lib);
+  if (resTab === 'render') return bar + '<p>Render Blender (<code>_R</code>) của tập — file .blend, shot, bảng render tham chiếu — quản lý ở 🧊 Blender, không lặp lại ở đây.</p><button data-cmd="openBlender">🧊 Mở Blender của tập</button>';
+  return bar + refsBody(ed);
+}
+document.addEventListener('click', (e) => {
+  const b = e.target.closest && e.target.closest('.resTab');
+  if (b && lastRefsEd) { resTab = b.dataset.t; $('editor').innerHTML = refsHtml(lastRefsEd); libApplyFilter(); }
+});
+function refsBody(ed) {
   const st = ed.stats;
-  let h = '<h2>Ảnh tham chiếu dùng chung · ' + esc(ed.ep) + ' <span class="muted">' + st.total + ' ảnh · prompt ' + st.prompt + ' · cỡ ảnh ' + st.khung + ' · có file ' + st.media + '</span></h2>'
-    + '<p class="muted">Danh bạ: ' + (ed.registry ? '<a data-open="' + esc(ed.registry) + '">' + esc(ed.registry) + '</a>' : 'chưa có') + ' · prompt: '
+  let h = '<h2>Ảnh tham chiếu dùng chung · ' + (ed.ep ? esc(ed.ep) : 'cấp dự án <code>REF_&lt;TÊN&gt;</code>') + ' <span class="muted">' + st.total + ' ảnh · prompt ' + st.prompt + ' · cỡ ảnh ' + st.khung + ' · có file ' + st.media + '</span></h2>'
+    + '<p class="muted">Danh bạ: ' + (ed.registry ? '<a data-open="' + esc(ed.registry) + '">' + esc(ed.registry) + '</a>' + (ed.registryMissing ? ' <span class="err">(chưa có — "＋ Ghi tên" tạo file)</span>' : '') : 'chưa có') + ' · prompt: '
     + (ed.promptFiles.length ? ed.promptFiles.map((f) => '<a data-open="' + esc(f) + '">' + esc(f) + '</a>').join(' · ') : 'chưa có file') + '</p>';
   const warn = ed.issues.filter((i) => i.severity === 'warning'), info = ed.issues.filter((i) => i.severity === 'info');
   if (warn.length || info.length) h += '<details' + (warn.length ? ' open' : '') + '><summary>' + (warn.length ? '<span class="err">⚠ ' + warn.length + ' cần xử lý</span> · ' : '') + info.length + ' ghi chú</summary><ul>'
@@ -1780,7 +1824,7 @@ function refsHtml(ed) {
     const nm = '<b>' + esc(r.name) + '</b>' + (r.entry && r.entry !== r.name ? ' <span class="muted">← ' + (r.regLine !== undefined && ed.registry ? '<a data-open="' + esc(ed.registry) + '" data-line="' + r.regLine + '">@[' + esc(r.entry) + ']</a>' : '@[' + esc(r.entry) + ']') + '</span>' : '');
     h += '<tr' + (r.dropped ? ' style="opacity:.45"' : '') + '><td>' + nm + '</td><td>' + esc(r.what) + '</td><td>' + (r.usedIn.length ? esc(r.usedIn.join(', ')) : '<span class="muted">—</span>') + '</td><td>' + pr + '</td><td>' + kh + '</td><td>' + med + '</td><td>' + esc(r.status) + '</td></tr>';
   }
-  return h + '</table></div><p class="muted">Mỗi ảnh ghi một dòng <code>**Cỡ ảnh:** 16:9 · 2K</code> (tỉ lệ · độ phân giải) trong khối prompt — <b>2K</b> mặc định · <b>4K</b> chỉ đại cảnh cần zoom / pan (hạn chế) · <b>1K</b> ảnh ít chi tiết. File ảnh tìm theo tên <code>' + esc(ed.ep) + '_REF_&lt;TÊN&gt;</code> trong thư mục render / media của máy này.</p>';
+  return h + '</table></div><p class="muted">Mỗi ảnh ghi một dòng <code>**Cỡ ảnh:** 16:9 · 2K</code> (tỉ lệ · độ phân giải) trong khối prompt — <b>2K</b> mặc định · <b>4K</b> chỉ đại cảnh cần zoom / pan (hạn chế) · <b>1K</b> ảnh ít chi tiết. File ảnh tìm theo tên <code>' + esc(ed.prefix) + '&lt;TÊN&gt;</code> trong thư mục render / media của máy này.' + (ed.ep ? '' : ' Ảnh cấp dự án dùng từ <b>hai tập trở lên</b>; cảnh gọi <code>@[REF_TÊN]</code>, Seedance <code>@REF_TÊN</code>.') + '</p>';
 }
 document.addEventListener('click', (e) => { if (e.target.id === 'refAddMissing') vscode.postMessage({ type: 'refAddMissing' }); });
 function segTable(ed) {

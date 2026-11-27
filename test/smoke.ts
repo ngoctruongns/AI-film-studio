@@ -15,6 +15,8 @@ import { isResource, listResources } from '../src/core/resources';
 import { parseKhung, parseRegistry, protectRefBlocks, refPromptCode } from '../src/core/references';
 import { sharedPromptIndex } from '../src/core/scenePrompts';
 import { downloadFile, downloadUrl, parseCsv, parseWebPart, readLinkRegistry } from '../src/core/webAssets';
+import { appendRegistry, mediaKind, saveName } from '../src/core/mediaLibrary';
+import { projectRefUsage } from '../src/core/references';
 import { lockedRows, protectSections, protectTable } from '../src/core/protect';
 import { buildReviewPrompt, parseReview, replaceSubsection, PROPOSAL_OPEN, PROPOSAL_CLOSE } from '../src/core/clipReview';
 
@@ -227,6 +229,21 @@ import { appendAttempt, attemptStats, parseAttempts } from '../src/core/attempts
     const okDl = n === 2048 && require('fs').statSync(dl).size === 2048 && err404 === 'HTTP 404' && !require('fs').existsSync(dl + '2.jpg.part');
     console.log(`Ảnh mạng (CSV · tiểu mục · link · tải qua redirect): ${okWeb && okDl ? '✓' : '✗ ' + JSON.stringify({ okWeb, okDl, wp, wp4, n, err404 })}`);
     if (!(okWeb && okDl)) process.exitCode = 1;
+  // 📦 tài nguyên (1.9.3): loại theo đuôi · ghi sổ CSV có ngoặc kép · đuôi file lưu · ảnh REF_ cấp dự án quét mọi tập
+  const reg3 = appendRegistry('', [{ file: 'EP01_B02_A1.mp3', url: 'https://x/a.mp3', usedFor: 'trống, chiêng', note: 'nói "to"' }]);
+  const back = readLinkRegistry(reg3)[0];
+  const okLib = mediaKind('a.MP3') === 'am' && mediaKind('b.webm') === 'video' && mediaKind('c.pdf') === 'tai-lieu' && mediaKind('EP00_A01_W1') === 'anh'
+    && reg3.startsWith('ten_file,url_tai,') && back.usedFor === 'trống, chiêng' && back.note === 'nói "to"'
+    && saveName({ name: 'EP00_A01_W1', file: '', url: 'https://x/p.png' }) === 'EP00_A01_W1.png' && saveName({ name: 'X', file: 'X.mp4' }) === 'X.mp4';
+  const fakeEp = (id: string, txt: string) => {
+    const f = path.join(require('os').tmpdir(), `afs-ref-${process.pid}-${id}.md`);
+    require('fs').writeFileSync(f, `## A01 — cảnh\n${txt}\n`);
+    return { id, segments: [{ code: 'A', files: { prompt: f }, scenes: [{ code: 'A01', status: 'todo' }] }] } as any;
+  };
+  const pu = projectRefUsage([fakeEp('EP01', 'nạp @[REF_TRUONG_PHU] · `EP01_REF_LOI`'), fakeEp('EP02', 'Seedance @REF_TRUONG_PHU')]);
+  const okProj = [...(pu.get('REF_TRUONG_PHU') ?? [])].join('|') === 'EP01 A01|EP02 A01' && !pu.has('REF_LOI') && !pu.has('LOI');
+  console.log(`Tài nguyên (loại · sổ CSV · đuôi lưu · REF_ dự án): ${okLib && okProj ? '✓' : '✗ ' + JSON.stringify({ okLib, okProj, back, pu: [...pu] })}`);
+  if (!(okLib && okProj)) process.exitCode = 1;
   })();
 
   // thời lượng mỗi tập (ô thoiLuong của form ①)

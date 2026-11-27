@@ -1,4 +1,5 @@
 // 🖼 Ảnh tham chiếu dùng chung của một tập (1.9.0): danh bạ `@[TÊN]` ↔ khối prompt `**@[TÊN]**` ↔ cảnh nạp ảnh ↔ file ảnh trên máy.
+// Cấp dự án (1.9.3): ảnh `REF_<TÊN>` (không mã tập) dùng từ hai tập trở lên — danh bạ + prompt ở 03_ART/tham-chieu/, cảnh dùng quét mọi tập.
 // Nguồn sự thật vẫn là file .md của tập (danh bạ + file prompt dùng chung) — tool chỉ đọc, đối chiếu, báo thiếu.
 import * as fs from 'fs';
 import * as path from 'path';
@@ -11,6 +12,17 @@ export const normRef = (s: string) => s.trim().toUpperCase().replace(/-/g, '_');
 
 /** `@[TÊN]` (chấp cả gạch nối) hoặc tên file `EP01_REF_TÊN` */
 const USE_RE = /@\[([A-Za-z0-9_-]+)\]|(?<![A-Za-z0-9_])EP\d+_REF_([A-Z0-9_]+)/g;
+/** ảnh cấp dự án: `@[REF_TÊN]` · `@REF_TÊN` · tên file `REF_TÊN` (không đứng sau mã tập) */
+const PROJ_USE_RE = /@\[(REF_[A-Za-z0-9_-]+)\]|(?<![A-Za-z0-9_])(REF_[A-Z0-9][A-Z0-9_]*)/g;
+const isProj = (n: string) => /^REF_/i.test(n);
+
+export interface ProjectRefConfig {
+  /** danh bạ ảnh tham chiếu cấp dự án */
+  registry?: string;
+  /** file prompt ảnh cấp dự án (khối `**@[REF_TÊN]**` hoặc `**\`REF_TÊN\`**`) */
+  prompts?: string[];
+}
+export const PROJECT_REF_DEFAULTS = { registry: '03_ART/tham-chieu/danh-ba-tham-chieu.md', prompts: ['03_ART/tham-chieu/anh-tham-chieu_prompt.md'] };
 
 export interface RefKhung {
   ratio?: string;
@@ -91,8 +103,8 @@ export function parseKhung(block: string, name: string): RefKhung | undefined {
 
 /** tên ảnh nhắc ĐẦU TIÊN trên dòng — dòng "**`EP00_REF_DCT_MAT`** — … **Nạp:** `EP00_REF_DCT_GOC`" là của DCT_MAT */
 function firstMention(l: string): string | undefined {
-  const m = /EP\d+_REF_([A-Z0-9_]+)|@\[([A-Za-z0-9_-]+)\]/.exec(l);
-  return m ? normRef(m[1] ?? m[2]) : undefined;
+  const m = /EP\d+_REF_([A-Z0-9_]+)|@\[([A-Za-z0-9_-]+)\]|(?<![A-Za-z0-9_])(REF_[A-Z0-9_]+)/.exec(l);
+  return m ? normRef(m[1] ?? m[2] ?? m[3]) : undefined;
 }
 
 /** Khối code (prompt để chép) của một ảnh: khối ``` đầu tiên sau dòng cuối cùng (ngoài khối code) mà tên ảnh đứng đầu */
@@ -112,10 +124,10 @@ export function refPromptCode(block: string, name: string): string | undefined {
   return (fences.find((f) => f.from > owned) ?? fences[0])?.text;
 }
 
-/** ảnh trên máy: <tập>_REF_<TÊN>[_R<n>][-v<n>].png|jpg|webp */
-export function findRefMedia(dirs: string[], ep: string, names: string[]): Map<string, { name: string; abs: string }[]> {
+/** ảnh trên máy: <prefix><TÊN>[_R<n>][-v<n>].png|jpg|webp — prefix "EP01_REF_" (tập) hoặc "" (dự án, tên đã có REF_) */
+export function findRefMedia(dirs: string[], prefix: string, names: string[]): Map<string, { name: string; abs: string }[]> {
   const out = new Map<string, { name: string; abs: string }[]>();
-  const res = names.map((n) => ({ n, re: new RegExp(`^${ep}_REF_${n}(?:_R\\d+)?(?:-v\\d+)?\\.(png|jpe?g|webp)$`, 'i') }));
+  const res = names.map((n) => ({ n, re: new RegExp(`^${prefix}${n}(?:_R\\d+)?(?:-v\\d+)?\\.(png|jpe?g|webp)$`, 'i') }));
   const walk = (dir: string, depth: number) => {
     if (depth > 4) return;
     let entries: fs.Dirent[] = [];
@@ -130,41 +142,63 @@ export function findRefMedia(dirs: string[], ep: string, names: string[]): Map<s
   return out;
 }
 
-/** cảnh nào nạp ảnh nào: mục cảnh trong <X>_prompt.md + dòng cảnh trong <X>_canh.md */
+/** cảnh nào nạp ảnh nào: mục cảnh trong <X>_prompt.md + dòng cảnh trong <X>_canh.md. Ảnh cấp dự án REF_… không tính ở đây. */
 export function refUsage(ep: Episode): Map<string, Set<string>> {
   const use = new Map<string, Set<string>>();
-  const add = (n: string, scene: string) => { const k = normRef(n); if (!use.has(k)) use.set(k, new Set()); use.get(k)!.add(scene); };
+  scanUsage(ep, USE_RE, (n, scene) => { const k = normRef(n); if (isProj(k)) return; if (!use.has(k)) use.set(k, new Set()); use.get(k)!.add(scene); });
+  return use;
+}
+
+/** ảnh cấp dự án REF_… được cảnh nào của tập nào nạp — "EP01 A03" */
+export function projectRefUsage(episodes: Episode[]): Map<string, Set<string>> {
+  const use = new Map<string, Set<string>>();
+  for (const ep of episodes) {
+    if (ep.dropped || ep.legacy) continue;
+    scanUsage(ep, PROJ_USE_RE, (n, scene) => { const k = normRef(n).replace(/_+$/, ''); if (!use.has(k)) use.set(k, new Set()); use.get(k)!.add(`${ep.id} ${scene}`); });
+  }
+  return use;
+}
+
+function scanUsage(ep: Episode, re: RegExp, add: (name: string, scene: string) => void): void {
   for (const s of ep.segments) {
     if (s.dropped) continue;
     const pt = read(s.files['prompt']);
     const live = s.scenes.filter((c) => c.status !== 'dropped');
     for (const c of live) {
       const sec = pt ? sceneSection(pt, c.code) : undefined;
-      if (sec) for (const m of sec.text.matchAll(USE_RE)) add(m[1] ?? m[2], c.code);
+      if (sec) for (const m of sec.text.matchAll(re)) add(m[1] ?? m[2], c.code);
     }
     const ct = read(s.files['canh']);
     if (ct) for (const t of parseTables(ct)) for (const r of t.rows) {
       const code = (r.cells[0] ?? '').replace(/\*/g, '').trim();
       if (!live.some((c) => c.code === code)) continue;
-      for (const cell of r.cells) for (const m of cell.matchAll(USE_RE)) add(m[1] ?? m[2], code);
+      for (const cell of r.cells) for (const m of cell.matchAll(re)) add(m[1] ?? m[2], code);
     }
   }
-  return use;
 }
 
 /** Báo cáo đầy đủ của tập. sharedFiles: tương đối gốc dự án (đã thay {episodeDir}). mediaDirs: tuyệt đối. */
 export function refReport(root: string, ep: Episode, sharedFiles: string[], mediaDirs: string[], aliasPrefixes: string[] = ['DON_', 'DC_']): RefReport {
+  return buildReport(root, ep.files['references'], sharedFiles, refUsage(ep), mediaDirs, `${ep.id}_REF_`, aliasPrefixes, (n) => !isProj(n));
+}
+
+/** Báo cáo ảnh tham chiếu cấp dự án REF_<TÊN> (1.9.3) — danh bạ + prompt ở 03_ART/tham-chieu/, cảnh dùng quét mọi tập */
+export function projectRefReport(root: string, episodes: Episode[], cfg: ProjectRefConfig | undefined, mediaDirs: string[]): RefReport {
+  const c = { ...PROJECT_REF_DEFAULTS, ...(cfg ?? {}) };
+  return buildReport(root, path.join(root, c.registry), c.prompts, projectRefUsage(episodes), mediaDirs, '', [], isProj, (n) => (isProj(n) ? n : 'REF_' + n));
+}
+
+function buildReport(root: string, regAbs: string | undefined, sharedFiles: string[], usage: Map<string, Set<string>>, mediaDirs: string[], mediaPrefix: string,
+  aliasPrefixes: string[], keep: (n: string) => boolean, norm: (n: string) => string = (n) => n): RefReport {
   const rel = (f: string) => path.relative(root, f).replace(/\\/g, '/');
-  const regAbs = ep.files['references'];
-  const registry = parseRegistry(read(regAbs));
+  const registry = parseRegistry(read(regAbs)).map((r) => ({ ...r, name: norm(r.name) }));
   const prompts = new Map<string, { file: string; line: number; text: string }>();
   for (const f of sharedFiles) {
     for (const [n, b] of sharedPromptIndex(read(path.join(root, f)))) {
-      const k = normRef(n);
-      if (!prompts.has(k)) prompts.set(k, { file: f, line: b.line, text: b.text });
+      const k = norm(normRef(n));
+      if (keep(k) && !prompts.has(k)) prompts.set(k, { file: f, line: b.line, text: b.text });
     }
   }
-  const usage = refUsage(ep);
   // tên ảnh: có prompt, có cảnh dùng, hoặc dòng danh bạ chưa có ảnh biến thể nào
   const names = new Set<string>([...prompts.keys(), ...usage.keys()]);
   const entryOf = (n: string) => registry.filter((r) => n === r.name || n.startsWith(r.name + '_')).sort((a, b) => b.name.length - a.name.length)[0];
@@ -177,7 +211,7 @@ export function refReport(root: string, ep: Episode, sharedFiles: string[], medi
     if (base) for (const v of variants) { if (!usage.has(v)) usage.set(v, new Set()); base.forEach((c) => usage.get(v)!.add(c)); }
     names.delete(r.name);
   }
-  const media = findRefMedia(mediaDirs, ep.id, [...names]);
+  const media = findRefMedia(mediaDirs, mediaPrefix, [...names]);
   // ảnh cắt / tấm đối chiếu (DON_, DC_) chưa có prompt riêng → dùng prompt tên gốc (như bước ⑨)
   const viaAlias = (name: string) => {
     let base = name;
@@ -208,7 +242,7 @@ export function refReport(root: string, ep: Episode, sharedFiles: string[], medi
     if (r.prompt && !r.khung) issues.push({ severity: 'info', name: r.name, message: `${r.name} — prompt chưa ghi **Cỡ ảnh:** (tỉ lệ · độ phân giải)` });
     if (r.entry && !r.usedIn.length && (r.prompt || r.entry.name === r.name)) issues.push({ severity: 'info', name: r.name, message: `${r.name} — không cảnh nào nạp` });
   }
-  return { registryFile: regAbs ? rel(regAbs) : undefined, promptFiles: sharedFiles, rows, issues };
+  return { registryFile: regAbs && fs.existsSync(regAbs) ? rel(regAbs) : undefined, promptFiles: sharedFiles, rows, issues };
 }
 
 /** Bảng chữ cho prompt AI: ảnh còn thiếu prompt / khung, kèm danh bạ + cảnh dùng */

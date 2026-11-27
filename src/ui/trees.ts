@@ -14,6 +14,7 @@ export type ProjectNode =
   | { kind: 'dashboard' }
   | { kind: 'guides' }
   | { kind: 'resources' }
+  | { kind: 'library' }
   | { kind: 'resGroup'; group: string; entries: ResourceEntry[] }
   | { kind: 'resDir'; entry: ResourceEntry }
   | { kind: 'resFile'; file: ResourceFile }
@@ -48,7 +49,8 @@ export class ProjectTree implements vscode.TreeDataProvider<ProjectNode> {
   getChildren(n?: ProjectNode): ProjectNode[] {
     const model = this.studio.model;
     if (!model) return [];
-    if (!n) return [{ kind: 'dashboard' }, { kind: 'guides' }, { kind: 'resources' }, { kind: 'project' }, ...model.episodes.map((ep) => ({ kind: 'episode' as const, ep }))];
+    const lib = model.config.pipeline.steps.some((s) => s.id === 'tai-nguyen') ? [{ kind: 'library' as const }] : [];
+    if (!n) return [{ kind: 'dashboard' }, { kind: 'guides' }, { kind: 'resources' }, ...lib, { kind: 'project' }, ...model.episodes.map((ep) => ({ kind: 'episode' as const, ep }))];
     if (n.kind === 'guides')
       return listResources(model.config.root, model.config.project.guides).map((g) => ({ kind: 'resGroup' as const, group: g.group, entries: g.entries }));
     if (n.kind === 'resources')
@@ -83,10 +85,18 @@ export class ProjectTree implements vscode.TreeDataProvider<ProjectNode> {
         return it;
       }
       case 'resources': {
-        const it = new vscode.TreeItem('Tài nguyên dự án', C.Collapsed);
+        const it = new vscode.TreeItem('📚 Tài liệu dự án', C.Collapsed);
         it.iconPath = new vscode.ThemeIcon('library');
         it.description = 'sử liệu · quy trình · kiến thức';
-        it.tooltip = 'Tài liệu dùng chung cả dự án — cấu hình ở .studio/project.yaml (resources)';
+        it.tooltip = 'Tài liệu (.md) dùng chung cả dự án — cấu hình ở .studio/project.yaml (resources)';
+        return it;
+      }
+      case 'library': {
+        const it = new vscode.TreeItem('📦 Tài nguyên dự án', C.None);
+        it.description = 'ảnh REF_ · sổ link · ảnh / video / âm thanh';
+        it.tooltip = 'Ảnh tham chiếu cấp dự án REF_<TÊN> · tài nguyên tải từ mạng không thuộc tập nào (sổ link CSV) · tổng theo tập';
+        it.contextValue = 'library';
+        it.command = { command: 'aiFilmStudio.openStep', title: '', arguments: ['tai-nguyen', {}] };
         return it;
       }
       case 'resGroup': {
@@ -140,8 +150,9 @@ export class ProjectTree implements vscode.TreeDataProvider<ProjectNode> {
         return it;
       }
       case 'refs': {
-        const it = new vscode.TreeItem('🖼 Ảnh tham chiếu', C.None);
-        it.tooltip = 'Ảnh tham chiếu dùng chung của tập — danh bạ @[TÊN], prompt, cỡ ảnh (tỉ lệ · độ phân giải), cảnh dùng, file ảnh';
+        const it = new vscode.TreeItem('📦 Tài nguyên tập', C.None);
+        it.description = 'ảnh tham chiếu · ảnh / video / âm thanh mạng';
+        it.tooltip = 'Ảnh tham chiếu dùng chung của tập (danh bạ @[TÊN], prompt, cỡ ảnh, cảnh dùng, file) · tài nguyên tải từ mạng của tập (sổ link CSV + ảnh mạng các cảnh) · render';
         it.contextValue = 'refs';
         it.command = { command: 'aiFilmStudio.openStep', title: '', arguments: ['tham-chieu', { ep: n.ep.id }] };
         return it;

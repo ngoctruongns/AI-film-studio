@@ -60,12 +60,13 @@ export function sharedPromptIndex(text: string): Map<string, { line: number; tex
   lines.forEach((l, i) => {
     if (/^\s*```/.test(l)) inFence = !inFence;
     if (inFence) return;
-    const file = /^\s*\*\*`?EP\d+_REF_([A-Z0-9_]+)`?\*\*/.exec(l);
+    // cấp dự án (1.9.3): "**`REF_TÊN`**" — tên giữ tiền tố REF_
+    const file = /^\s*\*\*`?EP\d+_REF_([A-Z0-9_]+)`?\*\*/.exec(l) ?? /^\s*\*\*`?(REF_[A-Z0-9_]+)`?\*\*/.exec(l);
     if (/^\s*\*\*@\[/.test(l)) starts.push({ line: i, names: [...l.matchAll(/\*\*@\[([A-Z0-9_]+)\]\*\*/g)].map((m) => m[1]) });
     else if (file) starts.push({ line: i, names: [file[1]], own: true });
     else if (/^#{1,6}\s/.test(l)) starts.push({ line: i, names: [] });
     // sổ ảnh thật: "**Ra:** `EP01_REF_DC_QUAN_HO` → cắt `EP01_REF_DON_QUAN_HO`" — mục đang mở là prompt của các ảnh đó
-    else if (/^\s*\*\*Ra:\*\*/.test(l) && starts.length) starts[starts.length - 1].names.push(...[...l.matchAll(/EP\d+_REF_([A-Z0-9_]+)/g)].map((m) => m[1]));
+    else if (/^\s*\*\*Ra:\*\*/.test(l) && starts.length) starts[starts.length - 1].names.push(...[...l.matchAll(/EP\d+_REF_([A-Z0-9_]+)|(?<![A-Za-z0-9_])(REF_[A-Z0-9_]+)/g)].map((m) => m[1] ?? m[2]));
   });
   starts.forEach((s, k) => {
     const end = k + 1 < starts.length ? starts[k + 1].line : lines.length;
