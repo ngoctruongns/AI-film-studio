@@ -110,6 +110,8 @@ export interface ProjectConfig {
   linesTable?: { codeColumn: string; nameColumn?: string; statusColumn?: string; columnWidths?: Record<string, number>; suggest?: Record<string, string[]> };
   /** ⑨ prompt của cảnh + ảnh dùng chung — core/scenePrompts.ts */
   scenePrompts?: import('./scenePrompts').ScenePromptConfig;
+  /** 🌐 ảnh mạng: sổ link CSV · thư mục tải về · bề rộng tối đa ảnh Commons — core/webAssets.ts (1.9.2) */
+  webAssets?: import('./webAssets').WebAssetConfig;
   forbiddenWords?: string[];
   /** soát prompt video — core/promptLint.ts */
   promptLint?: PromptLintConfig;
@@ -165,12 +167,12 @@ export interface StepSpec {
    *  idea = form ý tưởng + phong cách · synopsis = sửa kịch bản tóm tắt + danh sách tập ·
    *  outline = sửa dàn ý tập (file đầu vào thứ nhất) · section = sửa mục đầu ra (kịch bản phân đoạn) · lines = lưới bảng lời trong tab ·
    *  prompts = prompt cảnh + ảnh dùng chung, nút chép · render = key frame / clip render + ảnh render của cảnh · segments = bảng phân đoạn của tập: duyệt từng dòng + "Phân cảnh" */
-  view?: ('anh' | 'video' | 'media' | 'grid' | 'lines' | 'tik' | 'idea' | 'synopsis' | 'outline' | 'outlines' | 'segments' | 'section' | 'prompts' | 'render')[];
+  view?: ('anh' | 'video' | 'media' | 'grid' | 'lines' | 'tik' | 'idea' | 'synopsis' | 'outline' | 'outlines' | 'segments' | 'section' | 'prompts' | 'render' | 'refs')[];
   /** nút chuyển sang bước sau và chạy AI luôn, vd. ③ Dàn ý → "Tạo phân đoạn" → ④ */
   next?: { step: string; label: string };
   /** AI chỉ tạo lại cái CHƯA duyệt: sau khi AI trả bản đề xuất, tool khôi phục nguyên văn phần đã duyệt (core/protect.ts).
    *  scenes / lines / episodes = dòng bảng · segments = mục ## [X] · segment / scene = cả bước khóa khi đối tượng đã duyệt */
-  protect?: 'scenes' | 'lines' | 'tik' | 'episodes' | 'segments' | 'segment' | 'scene' | 'outline';
+  protect?: 'scenes' | 'lines' | 'tik' | 'episodes' | 'segments' | 'segment' | 'scene' | 'outline' | 'refs';
   /** chữ trên nút chạy AI (mặc định "Chạy"), vd. "Chia tập" */
   runLabel?: string;
   gate?: StepGate;

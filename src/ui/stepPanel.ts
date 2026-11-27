@@ -4,17 +4,19 @@ import { exec } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { STATUS_LABEL, Scope, StepSpec, statusSymbol } from '../core/config';
+import { STATUS_LABEL, Scope, StepSpec, parseStatus, statusSymbol } from '../core/config';
 import { ApproveLevel, applyPlan, planApprove } from '../core/approve';
 import { columnIndex, findSection, formatDuration, parseTables } from '../core/markdown';
-import { ResolvedStep, StepTarget, buildPrompt, extractOutput, mergeOutput, resolveStep, targetKey } from '../core/context';
+import { ResolvedStep, StepTarget, buildPrompt, coreContext, extractOutput, mergeOutput, resolveStep, targetKey } from '../core/context';
 import { ModelConfig, estimateCost } from '../core/providers';
 import { MediaFile, listSceneMedia, mediaTargetName } from '../core/results';
 import { RunRecord, newRunId, readRuns, runPath, writeRun } from '../core/runs';
 import { episodeLabel, fill, findEpisode, findScene, findSegment } from '../core/scanner';
-import { episodeDuration, readIdea, writeIdea } from '../core/idea';
+import { episodeDuration, parseSuggestions, readIdea, suggestLabel, suggestPrompt, writeIdea } from '../core/idea';
 import { outlineStatus, stripOutlineStatus, withOutlineStatus } from '../core/outline';
 import { isResource } from '../core/resources';
+import { normRef, protectRefBlocks, refPromptCode, refReport, refReportText } from '../core/references';
+import { WEB_DEFAULTS, downloadFile, downloadUrl, parseWebPart, readLinkRegistry } from '../core/webAssets';
 import { scenePrompts } from '../core/scenePrompts';
 import { TableProtect, lockedRows, protectSections, protectTable } from '../core/protect';
 import { EPISODE_CODE_RE } from '../core/episodeList';
@@ -181,7 +183,52 @@ export class StepPanel {
       const abs = this.studio.abs(fill(d, rs.ph));
       if (fs.existsSync(abs)) dirs.push({ dir: abs, inRepo: this.studio.inRepo(abs) });
     }
+    const web = this.studio.abs(this.webCfg().dir);
+    if (fs.existsSync(web) && !dirs.some((d) => d.dir === web)) dirs.push({ dir: web, inRepo: false });
     return dirs;
+  }
+
+  private webCfg() {
+    return { ...WEB_DEFAULTS, ...(this.studio.config?.project.webAssets ?? {}) };
+  }
+
+  /** ảnh mạng đang tải / lỗi gần nhất theo mã — hiện ở bảng ⑨ */
+  private webBusy = new Map<string, string>();
+
+  /** ⑨ ⬇ Tải ảnh mạng của một mã (tiểu mục) — link từ dòng Tải của tiểu mục hoặc sổ link CSV */
+  private async webDownload(code: string): Promise<void> {
+    const vm: any = this.partsVm('anh');
+    const row = vm?.web?.find((w: any) => w.code === code);
+    if (!row) return;
+    const todo = row.files.filter((f: any) => f.url);
+    if (!todo.length) return void vscode.window.showWarningMessage(`${code}: chưa có link tải — ghi dòng "- \`${code}.jpg\` · <url> · trang: <url>" dưới **Tải:** của tiểu mục, hoặc thêm vào sổ link ${this.webCfg().registry}. Ảnh chỉ có trang nguồn thì tải tay.`);
+    const cfg = this.webCfg();
+    this.webBusy.set(code, '⏳ đang tải…');
+    this.post();
+    try {
+      for (const f of todo) {
+        const ext = (f.file && path.extname(f.file)) || path.extname(new URL(f.url).pathname).toLowerCase() || '.jpg';
+        const dest = path.join(this.studio.abs(cfg.dir), f.name + (/^\.(jpe?g|png|webp|gif|tiff?)$/i.test(ext) ? ext : '.jpg'));
+        const n = await downloadFile(downloadUrl(f.url, cfg.maxWidth), dest);
+        this.webBusy.set(code, `✓ ${Math.round(n / 1024)} KB`);
+      }
+    } catch (e: any) {
+      this.webBusy.set(code, `✗ ${String(e?.message ?? e)} — máy chặn tải thì chạy ở laptop`);
+    }
+    this.post();
+  }
+
+  /** ⑨ 🗑 Xóa file ảnh mạng đã tải của một mã (hỏi trước) */
+  private async webDelete(code: string): Promise<void> {
+    const vm: any = this.partsVm('anh');
+    const row = vm?.web?.find((w: any) => w.code === code);
+    const found = (row?.results ?? []).filter((r: any) => r.found && r.abs);
+    if (!found.length) return;
+    const ok = await vscode.window.showWarningMessage(`Xóa ${found.map((r: any) => path.basename(r.abs)).join(', ')} khỏi máy này?`, { modal: true }, 'Xóa');
+    if (ok !== 'Xóa') return;
+    for (const r of found) fs.unlinkSync(r.abs);
+    this.webBusy.delete(code);
+    this.post();
   }
 
   private sceneMedia(rs: ResolvedStep): MediaFile[] {
@@ -449,6 +496,10 @@ export class StepPanel {
       return this.gridCtl.onMessage(m);
     }
     switch (m.type) {
+      case 'webDownload':
+        return this.webDownload(String(m.code));
+      case 'webDelete':
+        return this.webDelete(String(m.code));
       case 'partStatus': {                               // ⑨ / ⑩: ✅ đạt · ❌ loại · ⬜ chưa — ghi ở đầu tiêu đề tiểu mục
         const { seg } = this.nodes();
         const pf = seg?.files['prompt'];
@@ -490,6 +541,10 @@ export class StepPanel {
         return this.approve(m.undo === true);
       case 'saveIdea':
         return this.saveIdea(m.values ?? {});  // khóa = số thứ tự ô trong form
+      case 'refAddMissing':
+        return this.refAddMissing();
+      case 'ideaSuggest':
+        return this.ideaSuggest(Number(m.k), m.values ?? {}, String(m.request ?? ''));
       case 'saveSynopsis':
         return this.saveSynopsis(String(m.text ?? ''));
       case 'saveOutline':
@@ -858,6 +913,12 @@ export class StepPanel {
     }
     const original = rs.output?.exists ? fs.readFileSync(rs.output.abs, 'utf8') : '';
     if (!original) return none;
+    if (kind === 'refs' && ep) {
+      // ảnh ✅ trong danh bạ: khối prompt giữ nguyên văn (D-29)
+      const rep = this.refData(ep);
+      const codes = rep ? rep.rows.filter((r) => r.entry && parseStatus(r.entry.status, p.status) === 'done').map((r) => r.name) : [];
+      return { codes, apply: (t) => protectRefBlocks(original, t, codes) };
+    }
     if (kind === 'segments') {
       const codes = (ep?.segments ?? []).filter((x) => x.status === 'done' || x.dropped).map((x) => x.code);
       return { codes, apply: (t) => protectSections(original, t, codes) };
@@ -911,8 +972,14 @@ export class StepPanel {
       const mine = sp.parts.filter((x) => stepOf(x.kind) === 'anh');
       const renders = [...idx.keys()].filter((k) => k.startsWith(`${ep.id}_${scene.code}_R`)).sort().map(file);
       const all = refs(mine.map((x) => x.text).join('\n'));
-      return { ...base, intro: sp.intro, renders, shared: all.chung,
-        web: mine.filter((x) => x.kind === 'web').map(part), items: mine.filter((x) => x.kind === 'anh').map((x) => ({ ...part(x), nap: refs(x.text) })) };
+      const regFile = this.studio.abs(this.webCfg().registry);
+      const registry = fs.existsSync(regFile) ? readLinkRegistry(fs.readFileSync(regFile, 'utf8')) : [];
+      const web = mine.filter((x) => x.kind === 'web').map((x) => {
+        const w = parseWebPart(x.title, x.text.split('\n').slice(1).join('\n'), registry);
+        return { ...part(x), ...w, busy: this.webBusy.get(w.code) };
+      });
+      return { ...base, intro: sp.intro, renders, shared: all.chung, webDir: this.webCfg().dir,
+        web, items: mine.filter((x) => x.kind === 'anh').map((x) => ({ ...part(x), nap: refs(x.text) })) };
     }
     const mine = sp.parts.filter((x) => stepOf(x.kind) === 'video');
     return { ...base, planned, items: mine.map((x) => {
@@ -959,12 +1026,76 @@ export class StepPanel {
     return codes.length ? (x) => protectTable(current, x, tt, codes) : undefined;
   }
 
+  // ------------------------------------------------------------------ 🖼 ảnh tham chiếu dùng chung của tập (core/references.ts)
+  private refData(ep: NonNullable<ReturnType<StepPanel['nodes']>['ep']>) {
+    const p = this.studio.model?.config.project;
+    const rs = this.resolve();
+    if (!p || !rs) return undefined;
+    const shared = (p.scenePrompts?.shared ?? []).map((f) => f.replace('{episodeDir}', ep.relDir));
+    return refReport(this.studio.root!, ep, shared, this.mediaDirs(rs).map((d) => d.dir), p.scenePrompts?.aliasPrefixes);
+  }
+
+  private refsVm() {
+    const { ep } = this.nodes();
+    const p = this.studio.model?.config.project;
+    if (!ep || !p) return undefined;
+    const rep = this.refData(ep);
+    if (!rep) return undefined;
+    const img = (abs: string) => this.panel.webview.asWebviewUri(vscode.Uri.file(abs)).toString();
+    const rows = rep.rows.map((r) => ({
+      name: r.name,
+      group: r.entry?.group || 'Chưa vào danh bạ',
+      entry: r.entry?.name,
+      what: r.entry?.what ? r.entry.what.slice(0, 160) + (r.entry.what.length > 160 ? '…' : '') : '',
+      regLine: r.entry?.line,
+      status: r.entry?.status ?? '',
+      dropped: !!r.entry?.dropped,
+      prompt: r.prompt ? { file: r.prompt.file, line: r.prompt.line } : undefined,
+      code: r.prompt ? refPromptCode(r.prompt.text, r.name) : undefined,
+      khung: r.khung?.text,
+      usedIn: r.usedIn,
+      media: r.media.map((m) => ({ name: m.name, src: img(m.abs) })),
+    }));
+    const live = rep.rows.filter((r) => !r.entry?.dropped);
+    return {
+      kind: 'refs',
+      ep: ep.id,
+      registry: rep.registryFile,
+      promptFiles: rep.promptFiles.filter((f) => this.studio.exists(f)),
+      rows,
+      issues: rep.issues,
+      missing: live.filter((r) => !r.entry && r.usedIn.length).map((r) => r.name),
+      stats: { total: live.length, prompt: live.filter((r) => r.prompt).length, khung: live.filter((r) => r.khung).length, media: live.filter((r) => r.media.length).length },
+      text: refReportText(rep),   // ngữ cảnh cho khung chat
+    };
+  }
+
+  /** ghi tên ảnh cảnh đang nạp mà danh bạ chưa có vào bảng "## Bổ sung (tool)" cuối danh bạ — người điền tiếp Là gì */
+  private refAddMissing(): void {
+    const { ep } = this.nodes();
+    const file = ep?.files['references'];
+    const rep = ep && this.refData(ep);
+    if (!ep || !file || !rep) return void vscode.window.showWarningMessage('Tập chưa có danh bạ tham chiếu (tham-chieu/danh-ba-tham-chieu.md).');
+    const miss = rep.rows.filter((r) => !r.entry && r.usedIn.length);
+    if (!miss.length) return void vscode.window.showInformationMessage('Danh bạ đã đủ mọi ảnh các cảnh đang nạp.');
+    let t = fs.readFileSync(file, 'utf8').replace(/\s*$/, '\n');
+    const head = '## Bổ sung (tool)';
+    const rows = miss.map((r) => `| \`@[${r.name}]\` | ⬜ (điền) | ${r.usedIn.join(', ')} | | ⬜ |`).join('\n');
+    if (!t.includes(head)) t += `\n${head}\n| \`@\` | Là gì | Dùng ở | Ghi chú | Trạng thái |\n|---|---|---|---|---|\n${rows}\n`;
+    else t = t.replace(/\s*$/, '\n') + rows + '\n';
+    fs.writeFileSync(file, t, 'utf8');
+    vscode.window.showInformationMessage(`Đã ghi ${miss.length} tên vào danh bạ (mục "${head}") — điền cột Là gì, chuyển về đúng nhóm nếu muốn. Xem bằng git diff.`);
+    this.studio.refresh();
+  }
+
   // ------------------------------------------------------------------ form ① ý tưởng + phong cách · ② kịch bản tóm tắt + danh sách tập
   private editorVm(view: string[]) {
     const p = this.studio.model!.config.project;
     const read = (rel: string) => (this.studio.exists(rel) ? fs.readFileSync(this.studio.abs(rel), 'utf8') : '');
+    if (view.includes('refs')) return this.refsVm();
     if (view.includes('idea') && p.idea) {
-      return { kind: 'idea', file: p.idea.file, fields: p.idea.fields, values: readIdea(read(p.idea.file), p.idea) };
+      const fields = p.idea.fields.map((f) => ({ ...f, sugLabel: f.suggest ? suggestLabel(f) : undefined }));
+      return { kind: 'idea', file: p.idea.file, fields, values: readIdea(read(p.idea.file), p.idea) };
     }
     if (view.includes('outline')) {
       const rs = this.resolve();
@@ -1036,6 +1167,53 @@ export class StepPanel {
     fs.writeFileSync(abs, writeIdea(old, values, cfg), 'utf8');
     vscode.window.showInformationMessage(`Đã lưu ${cfg.file}. Xem bằng git diff.`);
     this.studio.refresh();
+  }
+
+  /** ① nút ✨ Gợi ý cạnh một ô của form: AI đọc các ô khác (giá trị đang mở, kể cả chưa lưu) + kịch bản tóm tắt → danh sách phương án.
+   *  Không ghi file — người bấm "Dùng" để điền vào ô rồi tự Lưu. Nhật ký ở .studio/runs/. */
+  private async ideaSuggest(k: number, byIndex: Record<string, string>, request: string): Promise<void> {
+    const p = this.studio.model?.config.project;
+    const cfg = p?.idea;
+    const f = cfg?.fields[k];
+    const reply = (x: Record<string, unknown>) => void this.panel.webview.postMessage({ type: 'ideaSuggested', k, ...x });
+    if (!p || !cfg || !f) return;
+    const m = this.model();
+    if (!m) return reply({ error: 'Chưa có model AI — mở ⚙ Cài đặt AI.' });
+    const provider = this.models.provider(m);
+    const apiKey = await this.models.apiKey(m);
+    if (provider.needsKey && !apiKey) return reply({ error: `Model ${m.id} cần khóa API — mở Cài đặt AI để dán khóa.` });
+    const root = this.studio.root!;
+    const values: Record<string, string> = {};
+    cfg.fields.forEach((x, i) => { values[x.label] = String(byIndex[i] ?? ''); });
+    const read = (rel?: string) => {
+      const a = rel && this.studio.abs(rel);
+      return a && fs.existsSync(a) ? fs.readFileSync(a, 'utf8') : '';
+    };
+    const tplRel = typeof f.suggest === 'object' ? f.suggest.prompt : undefined;
+    const tpl = tplRel ? read(path.join('.studio', tplRel)) : '';
+    const prompt = suggestPrompt(tpl, cfg, k, values, read(p.synopsis), request);
+    const core = provider.loadsProjectInstructions ? '' : coreContext(this.studio.model!);
+    const system = `Bạn giúp tác giả dự án phim "${p.name}" điền form ý tưởng. Trả lời tiếng Việt, đúng khung được yêu cầu, không giải thích ngoài danh sách.`
+      + (core ? `\n\n## LÕI DỰ ÁN\n${core}` : '');
+    const rec: RunRecord = {
+      id: newRunId('y-tuong', `goi-y_${f.key ?? k}_${m.id}`),
+      step: 'y-tuong', target: `goi-y:${f.label}`, modelId: m.id, provider: m.provider,
+      machine: this.studio.settings.get<string>('machineProfile') || undefined,
+      startedAt: new Date().toISOString(), estInputTokens: Math.round((system.length + prompt.length) / 3.5), status: 'running',
+    };
+    writeRun(root, rec, { 'prompt.md': `# SYSTEM\n\n${system}\n\n# PROMPT\n\n${prompt}` });
+    reply({ busy: `⏳ ${m.id} đang nghĩ…` });
+    try {
+      const res = await provider.complete({ model: m, system, prompt, cwd: root, apiKey });
+      Object.assign(rec, { status: 'done', finishedAt: new Date().toISOString(), inputTokens: res.inputTokens, outputTokens: res.outputTokens, costUsd: res.costUsd, costReported: res.costReported });
+      writeRun(root, rec, { 'answer.md': res.text });
+      const items = parseSuggestions(res.text);
+      reply(items.length ? { items, model: m.id } : { error: 'AI không trả về danh sách — xem .studio/runs/' + rec.id + '/answer.md' });
+    } catch (e: any) {
+      Object.assign(rec, { status: 'error', finishedAt: new Date().toISOString(), error: String(e?.message ?? e) });
+      writeRun(root, rec);
+      reply({ error: String(e?.message ?? e) });
+    }
   }
 
   private saveOutline(text: string, next: boolean): void {
@@ -1337,6 +1515,15 @@ document.addEventListener('click', (e) => {
 window.addEventListener('message', (e) => {
   const m = e.data;
   if (m.type === 'state') render(m.vm);
+  if (m.type === 'ideaSuggested') {
+    const busy = document.querySelector('.ideaBusy[data-k="' + m.k + '"]'), list = document.querySelector('.ideaSugList[data-k="' + m.k + '"]');
+    const btn = document.querySelector('.ideaSug[data-k="' + m.k + '"]');
+    if (busy) busy.textContent = m.busy || (m.error ? '' : (m.model ? 'theo ' + m.model : ''));
+    if (btn && !m.busy) btn.disabled = false;
+    if (list && m.error) list.innerHTML = '<p class="err">' + esc(m.error) + '</p>';
+    if (list && m.items) list.innerHTML = '<table style="width:100%;margin-top:4px">' + m.items.map((it) => '<tr><td style="width:56px"><button class="sec ideaUse" data-k="' + m.k + '" data-v="' + esc(it.value) + '">Dùng</button></td><td><b>' + esc(it.value) + '</b>'
+      + (it.why ? ' <span class="muted">— ' + esc(it.why) + '</span>' : '') + '</td></tr>').join('') + '</table>';
+  }
   if (m.type === 'rendered') {
     $('pvTitle').innerHTML = esc(m.label) + (m.abs ? ' <button class="link" data-open="' + esc(m.abs) + '" data-line="' + m.line + '">sửa</button>'
       + '<button class="link" data-open="' + esc(m.abs) + '" data-how="preview">preview đầy đủ</button>' : '');
@@ -1436,6 +1623,7 @@ function renderEditor(ed) {
       + '<button id="phanCanh" title="phân đoạn đã duyệt mà chưa có cảnh → tool tạo mục con + AI chia cảnh">✨ Phân cảnh</button><span class="muted">tạo mục con cho phân đoạn đã duyệt + AI chia cảnh luôn</span></div>';
     return;
   }
+  if (ed.kind === 'refs') { $('editor').innerHTML = refsHtml(ed); return; }
   if (ed.kind === 'idea') {
     $('editor').innerHTML = '<p class="muted">Lưu vào <a data-open="' + esc(ed.file) + '">' + esc(ed.file) + '</a> — AI đọc file này ở các bước sau.</p><table style="width:100%">'
       + ed.fields.map((f, k) => {
@@ -1445,7 +1633,11 @@ function renderEditor(ed) {
           const opts = (f.choices || []).slice(); if (v && !opts.includes(v)) opts.unshift(v);
           input = '<select class="ideaF" data-k="' + k + '"><option value=""></option>' + opts.map((o) => '<option' + (o === v ? ' selected' : '') + '>' + esc(o) + '</option>').join('') + '</select>'
             + ' <input class="ideaO" data-k="' + k + '" size="30" placeholder="hoặc gõ loại khác…">';
-        } else input = '<textarea class="ideaF mdEd" data-k="' + k + '" style="min-height:' + (f.hint && /dài/.test(f.hint) ? 200 : 110) + 'px">' + esc(v) + '</textarea>';
+        } else if (f.kind === 'line') input = '<input class="ideaF" data-k="' + k + '" style="width:100%;font-size:1.15em;font-weight:bold" value="' + esc(v) + '">';
+        else input = '<textarea class="ideaF mdEd" data-k="' + k + '" style="min-height:' + (f.hint && /dài/.test(f.hint) ? 200 : 110) + 'px">' + esc(v) + '</textarea>';
+        if (f.sugLabel) input += '<div class="row" style="margin-top:4px"><button class="ideaSug" data-k="' + k + '" title="AI đọc các ô khác của form (kể cả chưa lưu) + kịch bản tóm tắt → đề xuất danh sách; bấm Dùng để điền">' + esc(f.sugLabel) + '</button>'
+          + '<input class="ideaReq" data-k="' + k + '" style="flex:1;min-width:200px" placeholder="yêu cầu thêm (tùy chọn) — vd. ngắn gọn, Hán-Việt, gợi địa danh…">'
+          + '<span class="muted ideaBusy" data-k="' + k + '"></span></div><div class="ideaSugList" data-k="' + k + '"></div>';
         return '<tr><th style="width:170px;vertical-align:top">' + esc(f.label) + (f.hint ? '<div class="muted" style="font-weight:normal">' + esc(f.hint) + '</div>' : '') + '</th><td>' + input + '</td></tr>';
       }).join('') + '</table><div class="row" style="margin-top:6px"><button id="saveIdea">Lưu ý tưởng + phong cách</button>' + dirtyMark + '</div>';
     return;
@@ -1492,6 +1684,34 @@ function partCard(x, label, extra) {
   return '<div class="card" style="margin-top:8px' + (off ? ';opacity:.55' : '') + '"><div class="row" style="justify-content:space-between"><b>' + inlineMd(x.title.replace(/^\\s*(?:[✅❌⬜]️?\\s*)+/u, '')) + '</b><span>' + stBtns(x) + '</span></div>'
     + (extra || '') + (off ? '' : mdBlocks(x.body, label)) + '</div>';
 }
+// 🌐 bảng ảnh mạng ⑨ (1.9.2): một tiểu mục = một dòng; chi tiết (Nguồn · Dùng cho · Sửa…) gấp lại
+function webTable(ed) {
+  const cut = (t, n) => (t && t.length > n ? t.slice(0, n) + '…' : t || '');
+  let h = '<h3>🌐 Ảnh mạng cần tìm <span class="muted">— tải về <code>' + esc(ed.webDir) + '/</code> · sửa hay không đều nạp cho video</span></h3>'
+    + '<div style="overflow-x:auto"><table style="width:100%"><tr><th style="width:130px">Ảnh</th><th>Mã</th><th>Nội dung</th><th>Nguồn</th><th>Trạng thái</th><th style="width:150px"></th></tr>';
+  for (const w of ed.web) {
+    const off = w.status === 'dropped';
+    const have = w.results.filter((f) => f.found);
+    const img = have.length ? have.map((f) => thumb(f)).join('') : '<span class="muted">chưa tải</span>';
+    const src = w.files.map((f) => (f.page ? '<a href="' + esc(f.page) + '" title="' + esc(f.page) + '">trang ↗</a>' : f.url ? '<a href="' + esc(f.url) + '">link ↗</a>' : (w.fields['Tìm'] ? '<span class="muted" title="' + esc(w.fields['Tìm']) + '">🔍 tìm tay: ' + inlineMd(cut(w.fields['Tìm'], 70)) + '</span>' : '<span class="err">chưa có link</span>')) + (f.license ? ' <span class="muted">' + esc(f.license) + '</span>' : '')).join('<br>');
+    const used = w.fields['Dùng cho'] ? '<div class="muted" style="font-size:.9em">' + inlineMd(cut(w.fields['Dùng cho'], 140)) + '</div>' : '';
+    const canDl = w.files.some((f) => f.url);
+    const acts = (canDl ? '<button class="sec webDl" data-code="' + esc(w.code) + '" title="tải ' + esc(w.files.map((f) => f.name).join(', ')) + '">⬇ ' + (have.length ? 'tải lại' : 'tải') + '</button>' : '')
+      + (have.length ? ' <button class="link webRm" data-code="' + esc(w.code) + '" title="xóa file đã tải khỏi máy này">🗑</button>' : '')
+      + ' <button class="link" data-open="' + esc(ed.file) + '" data-line="' + w.line + '" title="mở tiểu mục trong file prompt">✎</button>'
+      + (w.busy ? '<div class="' + (w.busy.startsWith('✗') ? 'err' : 'muted') + '" style="font-size:.85em">' + esc(w.busy) + '</div>' : '');
+    const more = Object.keys(w.fields).filter((k) => k !== 'Tải').map((k) => '<div><b>' + esc(k) + ':</b> ' + inlineMd(w.fields[k]) + '</div>').join('');
+    h += '<tr' + (off ? ' style="opacity:.5"' : '') + '><td>' + img + '</td><td><code>' + esc(w.code) + '</code></td><td>' + esc(w.desc || w.title) + used
+      + (more ? '<details><summary class="muted">chi tiết</summary>' + more + '</details>' : '') + '</td><td>' + src + '</td><td style="white-space:nowrap">' + stBtns(w) + '</td><td>' + acts + '</td></tr>';
+  }
+  return h + '</table></div>';
+}
+document.addEventListener('click', (e) => {
+  const d = e.target.closest && e.target.closest('.webDl');
+  if (d) { d.disabled = true; vscode.postMessage({ type: 'webDownload', code: d.dataset.code }); }
+  const r = e.target.closest && e.target.closest('.webRm');
+  if (r) vscode.postMessage({ type: 'webDelete', code: r.dataset.code });
+});
 function partsHtml(ed) {
   const src = ed.file ? 'mục <a data-open="' + esc(ed.file) + '" data-line="' + ed.line + '">' + esc(ed.scene) + '</a> trong ' + esc(ed.file) : 'file prompt của phân đoạn';
   const none = '<p class="muted">' + (ed.found ? 'Chưa có tiểu mục ' + (ed.kind === 'anh' ? 'ảnh' : 'video') : 'Chưa có mục ' + esc(ed.scene)) + ' trong ' + esc(ed.file || 'file prompt') + ' — bấm ✨ ở mục AI bên dưới để viết.</p>';
@@ -1502,8 +1722,8 @@ function partsHtml(ed) {
     h += '<h3>Nguồn vào</h3><table style="width:100%">'
       + '<tr><th style="width:150px">🧊 Render Blender</th><td>' + (ed.renders.length ? ed.renders.map((f) => thumb(f)).join('') : '<span class="muted">chưa có ảnh render của cảnh — làm ở mục Blender của tập</span>') + '</td></tr>'
       + '<tr><th>🖼 Tham chiếu chung</th><td>' + (ed.shared.length ? ed.shared.map((f) => thumb(f)).join('') : '<span class="muted">—</span>') + '</td></tr>'
-      + '<tr><th>🌐 Ảnh mạng</th><td>' + (ed.web.length ? ed.web.map((w) => w.results.map((f) => thumb(f)).join('') || esc(w.title)).join('') : '<span class="muted">AI chưa góp ý ảnh mạng nào</span>') + '</td></tr></table>';
-    if (ed.web.length) h += '<h3>🌐 Ảnh mạng cần tìm <span class="muted">— tải về, đặt tên đúng mã vào thư mục media; sửa hay không đều nạp cho video</span></h3>' + ed.web.map((w) => partCard(w, 'ảnh mạng ' + ed.scene, '<div>' + w.results.map((f) => thumb(f, true)).join('') + '</div>')).join('');
+      + '<tr><th>🌐 Ảnh mạng</th><td>' + (ed.web.length ? ed.web.filter((w) => w.status !== 'dropped').length + ' ảnh · đã có ' + ed.web.filter((w) => w.results.some((f) => f.found)).length + ' — bảng bên dưới' : '<span class="muted">AI chưa góp ý ảnh mạng nào</span>') + '</td></tr></table>';
+    if (ed.web.length) h += webTable(ed);
     h += '<h3>🎞 Key frame</h3>' + (ed.items.length ? ed.items.map((x) => partCard(x, 'prompt ảnh ' + ed.scene, '<div>' + x.results.map((f) => thumb(f, true)).join('') + '</div>' + napHtml(x.nap, ed.scene))).join('') : none);
     if (ed.others) h += '<p class="muted">' + ed.others + ' tiểu mục video của cảnh ở ⑩ Tạo video.</p>';
     return h;
@@ -1538,6 +1758,31 @@ document.addEventListener('click', (e) => {
   const c = e.target.closest('[data-copy]');
   if (c) vscode.postMessage({ type: 'copy', text: copyText[c.dataset.copy], label: c.dataset.label });
 });
+// 🖼 ảnh tham chiếu dùng chung của tập (1.9.0)
+function refsHtml(ed) {
+  const st = ed.stats;
+  let h = '<h2>Ảnh tham chiếu dùng chung · ' + esc(ed.ep) + ' <span class="muted">' + st.total + ' ảnh · prompt ' + st.prompt + ' · cỡ ảnh ' + st.khung + ' · có file ' + st.media + '</span></h2>'
+    + '<p class="muted">Danh bạ: ' + (ed.registry ? '<a data-open="' + esc(ed.registry) + '">' + esc(ed.registry) + '</a>' : 'chưa có') + ' · prompt: '
+    + (ed.promptFiles.length ? ed.promptFiles.map((f) => '<a data-open="' + esc(f) + '">' + esc(f) + '</a>').join(' · ') : 'chưa có file') + '</p>';
+  const warn = ed.issues.filter((i) => i.severity === 'warning'), info = ed.issues.filter((i) => i.severity === 'info');
+  if (warn.length || info.length) h += '<details' + (warn.length ? ' open' : '') + '><summary>' + (warn.length ? '<span class="err">⚠ ' + warn.length + ' cần xử lý</span> · ' : '') + info.length + ' ghi chú</summary><ul>'
+    + warn.map((i) => '<li class="err">' + esc(i.message) + '</li>').join('') + info.map((i) => '<li class="muted">' + inlineMd(i.message) + '</li>').join('') + '</ul></details>';
+  if (ed.missing.length) h += '<div class="row" style="margin:6px 0"><button class="sec" id="refAddMissing">＋ Ghi ' + ed.missing.length + ' tên còn thiếu vào danh bạ</button><span class="muted">' + esc(ed.missing.join(', ')) + '</span></div>';
+  h += '<div style="overflow-x:auto"><table style="width:100%"><tr><th>Ảnh</th><th>Là gì</th><th>Cảnh dùng</th><th>Prompt</th><th>Cỡ ảnh</th><th>File</th><th>Trạng thái</th></tr>';
+  let g = null;
+  for (const r of ed.rows) {
+    if (r.group !== g) { g = r.group; h += '<tr><td colspan="7" style="padding-top:8px"><b>' + esc(g) + '</b></td></tr>'; }
+    let copy = '';
+    if (r.code) { const k = 'r' + (++copyN); copyText[k] = r.code; copy = ' <button class="link" data-copy="' + k + '" data-label="prompt ' + esc(r.name) + '">📋 chép</button>'; }
+    const pr = r.prompt ? '<a data-open="' + esc(r.prompt.file) + '" data-line="' + r.prompt.line + '">xem</a>' + copy : '<span class="err">thiếu</span>';
+    const kh = r.khung ? esc(r.khung) : (r.prompt ? '<span class="err">—</span>' : '');
+    const med = r.media.length ? r.media.map((m) => '<span title="' + esc(m.name) + '"><img src="' + esc(m.src) + '" style="height:40px;margin-right:3px;vertical-align:middle"></span>').join('') + ' <span class="muted">' + r.media.length + '</span>' : '<span class="muted">—</span>';
+    const nm = '<b>' + esc(r.name) + '</b>' + (r.entry && r.entry !== r.name ? ' <span class="muted">← ' + (r.regLine !== undefined && ed.registry ? '<a data-open="' + esc(ed.registry) + '" data-line="' + r.regLine + '">@[' + esc(r.entry) + ']</a>' : '@[' + esc(r.entry) + ']') + '</span>' : '');
+    h += '<tr' + (r.dropped ? ' style="opacity:.45"' : '') + '><td>' + nm + '</td><td>' + esc(r.what) + '</td><td>' + (r.usedIn.length ? esc(r.usedIn.join(', ')) : '<span class="muted">—</span>') + '</td><td>' + pr + '</td><td>' + kh + '</td><td>' + med + '</td><td>' + esc(r.status) + '</td></tr>';
+  }
+  return h + '</table></div><p class="muted">Mỗi ảnh ghi một dòng <code>**Cỡ ảnh:** 16:9 · 2K</code> (tỉ lệ · độ phân giải) trong khối prompt — <b>2K</b> mặc định · <b>4K</b> chỉ đại cảnh cần zoom / pan (hạn chế) · <b>1K</b> ảnh ít chi tiết. File ảnh tìm theo tên <code>' + esc(ed.ep) + '_REF_&lt;TÊN&gt;</code> trong thư mục render / media của máy này.</p>';
+}
+document.addEventListener('click', (e) => { if (e.target.id === 'refAddMissing') vscode.postMessage({ type: 'refAddMissing' }); });
 function segTable(ed) {
   if (!ed.segments.length) return '<p class="muted">Chưa có phân đoạn — bấm ✨ Tạo phân đoạn.</p>';
   return '<table><tr><th>Mã</th><th>Phân đoạn</th><th>~Giây</th><th>Trạng thái</th><th>Cảnh</th><th></th></tr>' + ed.segments.map((x) =>
@@ -1554,6 +1799,20 @@ document.addEventListener('change', (e) => {
   if (e.target.matches && e.target.matches('select.ideaF, select.segSt')) { edDirty = true; const d = $('edDirty'); if (d) d.textContent = ' ● chưa lưu'; }
 });
 document.addEventListener('click', (e) => {
+  if (e.target.classList && e.target.classList.contains('ideaSug')) {
+    const values = {};
+    document.querySelectorAll('.ideaF').forEach((x) => {
+      const k = +x.dataset.k, other = document.querySelector('.ideaO[data-k="' + k + '"]');
+      values[k] = other && other.value.trim() ? other.value.trim() : x.value;
+    });
+    const k = e.target.dataset.k, req = document.querySelector('.ideaReq[data-k="' + k + '"]');
+    e.target.disabled = true;
+    vscode.postMessage({ type: 'ideaSuggest', k: +k, values: values, request: req ? req.value : '' });
+  }
+  if (e.target.classList && e.target.classList.contains('ideaUse')) {
+    const f = document.querySelector('.ideaF[data-k="' + e.target.dataset.k + '"]');
+    if (f) { f.value = e.target.dataset.v; edDirty = true; const d = $('edDirty'); if (d) d.textContent = ' ● chưa lưu'; f.focus(); }
+  }
   if (e.target.id === 'saveIdea') {
     const values = {};
     document.querySelectorAll('.ideaF').forEach((x) => {

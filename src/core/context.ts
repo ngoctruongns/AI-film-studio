@@ -8,6 +8,7 @@ import { applySelect, columnIndex, findSection, findTable, replaceSection, strip
 import { scanBlender } from './blender';
 import { readRuns } from './runs';
 import { ideaVars } from './idea';
+import { refReport, refReportText } from './references';
 import { Placeholders, ProjectModel, fill, findEpisode, findScene, findSegment, placeholdersFor } from './scanner';
 
 export interface StepTarget {
@@ -213,6 +214,11 @@ export function buildPrompt(model: ProjectModel, rs: ResolvedStep, request: stri
     ...Object.fromEntries(Object.entries(ideaVars(model.config.root, model.config.project.idea)).map(([k, v]) => [k, v || '(chưa đặt ở ① Ý tưởng + phong cách — hỏi tác giả bằng @T)'])),
     ...Object.fromEntries(Object.entries(rs.ph).filter(([, v]) => v !== undefined)),
   } as Record<string, string>;
+  // 🖼 ảnh tham chiếu của tập: bảng ảnh ↔ danh bạ ↔ cảnh dùng ↔ prompt ↔ khung (core/references.ts)
+  if (rs.step.view?.includes('refs')) {
+    const ep = findEpisode(model, rs.target.ep);
+    if (ep) vars.refReport = refReportText(refReport(model.config.root, ep, (model.config.project.scenePrompts?.shared ?? []).map((f) => f.replace('{episodeDir}', ep.relDir)), []));
+  }
   const body = tpl.replace(/\{\{(\w+)\}\}/g, (all, k) => vars[k] ?? all);
 
   const rules = [

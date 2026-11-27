@@ -10,8 +10,11 @@ import { buildPrompt, resolveStep } from '../src/core/context';
 import { applyManagedBlock } from '../src/core/gitignore';
 import { formatDuration } from '../src/core/markdown';
 import { nextEpisodeCode, numberReleases, slugify } from '../src/core/episodeList';
-import { episodeDuration, parseDuration, readIdea, writeIdea } from '../src/core/idea';
+import { episodeDuration, parseDuration, parseSuggestions, readIdea, suggestPrompt, writeIdea } from '../src/core/idea';
 import { isResource, listResources } from '../src/core/resources';
+import { parseKhung, parseRegistry, protectRefBlocks, refPromptCode } from '../src/core/references';
+import { sharedPromptIndex } from '../src/core/scenePrompts';
+import { downloadFile, downloadUrl, parseCsv, parseWebPart, readLinkRegistry } from '../src/core/webAssets';
 import { lockedRows, protectSections, protectTable } from '../src/core/protect';
 import { buildReviewPrompt, parseReview, replaceSubsection, PROPOSAL_OPEN, PROPOSAL_CLOSE } from '../src/core/clipReview';
 
@@ -180,6 +183,51 @@ import { appendAttempt, attemptStats, parseAttempts } from '../src/core/attempts
   const okIdea = iv['Ý tưởng chính'] === 'Mới' && iv['Thể loại'] === 'Hoạt hình' && iv['Mục riêng'] === 'giữ' && itext.startsWith('# X');
   console.log(`Form ý tưởng: ${okIdea ? '✓' : '✗ ' + JSON.stringify(iv)}`);
   if (!okIdea) process.exitCode = 1;
+  // ① nút ✨ Gợi ý: đọc danh sách AI trả về + ghép prompt từ các ô khác
+  const sug = parseSuggestions('Đây là gợi ý:\n1. **BA ĐÌNH** — ngắn, gọi đúng địa danh\n2) Lũy tre giữ làng: hình ảnh chủ đạo\n- "Đất Nga" — gợi quê\nCuối.');
+  const okSug = sug.length === 3 && sug[0].value === 'BA ĐÌNH' && sug[0].why === 'ngắn, gọi đúng địa danh' && sug[1].value === 'Lũy tre giữ làng' && sug[2].value === 'Đất Nga';
+  const sp = suggestPrompt(undefined, { file: 'x.md', fields: [{ label: 'Tên phim', kind: 'line', suggest: true }, { label: 'Ý tưởng chính' }] }, 0, { 'Tên phim': '', 'Ý tưởng chính': 'Lũy tre' }, '', 'ngắn');
+  const okSp = sp.includes('### Ý tưởng chính\nLũy tre') && !sp.includes('### Tên phim') && sp.includes('8 phương án') && sp.includes('ngắn') && !sp.includes('{{');
+  console.log(`Gợi ý ô form ①: ${okSug && okSp ? '✓' : '✗ ' + JSON.stringify(sug)}`);
+  if (!(okSug && okSp)) process.exitCode = 1;
+  // 🖼 ảnh tham chiếu (1.9.0): danh bạ gạch nối ↔ tên chuẩn · cỡ ảnh theo dòng riêng / mặc định khối · khối code đúng ảnh · khối mở bằng tên file
+  const refMd = '# P\n\n### `EP00_REF_DCT_GOC` · `EP00_REF_DCT_MAT`\n**@[DCT_GOC]** · **@[DCT_MAT]**\n**Cỡ ảnh:** 16:9 · 4K\n```\nGOC prompt\n```\n'
+    + '**`EP00_REF_DCT_MAT`** — ảnh → ảnh · **Cỡ ảnh:** 1:1 · 2K · **Nạp:** `EP00_REF_DCT_GOC`\n```\nMAT prompt @EP00_REF_DCT_GOC\n```\n\n### Khác\n**@[KHO_DO]**\n```\nkho do\n```\n';
+  const rix = sharedPromptIndex(refMd);
+  const reg = parseRegistry('## 1. Nhân vật\n| `@` | Là ai | Trạng thái |\n|---|---|---|\n| `@[DCT]` | **Đinh Công Tráng** | ✅ |\n| ~~`@[NQ-O-LAI]`~~ | bỏ | ❌ |\n\n## 2. Hai phe\n| `@` | Là gì | Trạng thái |\n|---|---|---|\n| `@[KHO-DO]` | lính khố đỏ | ⬜ |\n');
+  const okReg = reg.length === 3 && reg[0].name === 'DCT' && reg[0].group === 'Nhân vật' && reg[1].dropped && reg[2].name === 'KHO_DO' && reg[2].what === 'lính khố đỏ';
+  const kG = parseKhung(rix.get('DCT_GOC')!.text, 'DCT_GOC'), kM = parseKhung(rix.get('DCT_MAT')!.text, 'DCT_MAT');
+  const okK = kG?.ratio === '16:9' && kG?.res === '4K' && kM?.ratio === '1:1' && kM?.res === '2K' && kM?.text === '1:1 · 2K';
+  const okCode = refPromptCode(rix.get('DCT_GOC')!.text, 'DCT_GOC') === 'GOC prompt' && refPromptCode(rix.get('DCT_MAT')!.text, 'DCT_MAT') === 'MAT prompt @EP00_REF_DCT_GOC';
+  const prot = protectRefBlocks(refMd, refMd.replace('kho do', 'AI SỬA'), ['KHO_DO']);
+  const okProt = prot.text.includes('kho do') && !prot.text.includes('AI SỬA') && prot.restored.join() === 'KHO_DO';
+  console.log(`Ảnh tham chiếu (danh bạ · cỡ ảnh · chép · khóa ✅): ${okReg && okK && okCode && okProt ? '✓' : '✗ ' + JSON.stringify({ okReg, okK, okCode, okProt, kG, kM })}`);
+  if (!(okReg && okK && okCode && okProt)) process.exitCode = 1;
+  // 🌐 ảnh mạng (1.9.2): CSV có ngoặc kép · tiểu mục gom nhóm chỉ lấy file của mình · thiếu link thì lấy từ sổ · Commons giới hạn bề rộng
+  const csv = parseCsv('a,b\n"x, y","say ""hi"" ok"\n');
+  const reg2 = readLinkRegistry('ten_file,url_tai,trang_nguon,quyen,dung_cho,ghi_chu\nEP00_A01_W4.jpg,https://x/W4.jpg,https://x/p4,"CC BY-SA, ghi tên",cửa,\n');
+  const wp = parseWebPart('Ảnh mạng 3 · `EP00_A01_W3` — cửa Bắc 1875', '**Tải:** cả nhóm\n- `EP00_A01_W3.jpg` · https://x/W3.jpg · trang: https://x/p3\n- `EP00_A01_W4.jpg` · https://x/W4.jpg\n**Nguồn:** Commons\n**Dùng cho:** bố cục\n  dòng nối\n', reg2);
+  const wp4 = parseWebPart('Ảnh mạng 4 · `EP00_A01_W4` — hôm nay', '**Nguồn:** Commons', reg2);
+  const okWeb = csv[1][0] === 'x, y' && csv[1][1] === 'say "hi" ok' && wp.code === 'EP00_A01_W3' && wp.desc === 'cửa Bắc 1875' && wp.files.length === 1 && wp.files[0].page === 'https://x/p3'
+    && wp.fields['Dùng cho'] === 'bố cục dòng nối' && wp4.files[0].url === 'https://x/W4.jpg' && wp4.files[0].license === 'CC BY-SA, ghi tên'
+    && downloadUrl('https://commons.wikimedia.org/wiki/Special:FilePath/A.jpg', 4000).endsWith('?width=4000') && downloadUrl('https://x/a.jpg', 4000) === 'https://x/a.jpg';
+  void (async () => {
+    const srv = require('http').createServer((q: any, r: any) => {
+      if (q.url === '/go') { r.writeHead(302, { location: '/img' }); return r.end(); }
+      if (q.url === '/img' && /AI-Film-Studio/.test(q.headers['user-agent'] ?? '')) { r.writeHead(200); return r.end(Buffer.alloc(2048, 1)); }
+      r.writeHead(404); r.end();
+    });
+    await new Promise<void>((ok) => srv.listen(0, ok));
+    const dl = path.join(require('os').tmpdir(), `afs-web-${process.pid}`, 'EP00_A01_W3.jpg');
+    const port = srv.address().port;
+    const n = await downloadFile(`http://127.0.0.1:${port}/go`, dl);
+    let err404 = '';
+    await downloadFile(`http://127.0.0.1:${port}/none`, dl + '2.jpg').catch((e) => { err404 = String(e.message); });
+    srv.close();
+    const okDl = n === 2048 && require('fs').statSync(dl).size === 2048 && err404 === 'HTTP 404' && !require('fs').existsSync(dl + '2.jpg.part');
+    console.log(`Ảnh mạng (CSV · tiểu mục · link · tải qua redirect): ${okWeb && okDl ? '✓' : '✗ ' + JSON.stringify({ okWeb, okDl, wp, wp4, n, err404 })}`);
+    if (!(okWeb && okDl)) process.exitCode = 1;
+  })();
 
   // thời lượng mỗi tập (ô thoiLuong của form ①)
   const pd = [parseDuration('15–20 phút'), parseDuration('20-15′'), parseDuration('45 phút'), parseDuration('1 giờ'), parseDuration('')];

@@ -20,6 +20,7 @@ export type ProjectNode =
   | { kind: 'project' }
   | { kind: 'episode'; ep: Episode }
   | { kind: 'blender'; ep: Episode }
+  | { kind: 'refs'; ep: Episode }
   | { kind: 'segment'; ep: Episode; seg: Segment }
   | { kind: 'scene'; ep: Episode; seg: Segment; scene: Scene };
 
@@ -57,7 +58,8 @@ export class ProjectTree implements vscode.TreeDataProvider<ProjectNode> {
     if (n.kind === 'resDir') return n.entry.files.map((file) => ({ kind: 'resFile' as const, file }));
     if (n.kind === 'episode') {
       const segs = n.ep.segments.map((seg) => ({ kind: 'segment' as const, ep: n.ep, seg }));
-      return n.ep.legacy ? segs : [{ kind: 'blender' as const, ep: n.ep }, ...segs];
+      const refs = this.studio.config?.pipeline.steps.some((s) => s.id === 'tham-chieu') ? [{ kind: 'refs' as const, ep: n.ep }] : [];
+      return n.ep.legacy ? segs : [{ kind: 'blender' as const, ep: n.ep }, ...refs, ...segs];
     }
     if (n.kind === 'segment') return n.seg.scenes.map((scene) => ({ kind: 'scene' as const, ep: n.ep, seg: n.seg, scene }));
     return [];
@@ -135,6 +137,13 @@ export class ProjectTree implements vscode.TreeDataProvider<ProjectNode> {
         it.contextValue = 'episode';
         it.tooltip = `${ep.relDir}${ep.releaseDate ? `\nPhát hành: ${ep.releaseDate.toLocaleDateString('vi-VN')}` : ''}`;
         it.command = { command: 'aiFilmStudio.openTarget', title: '', arguments: [n] };
+        return it;
+      }
+      case 'refs': {
+        const it = new vscode.TreeItem('🖼 Ảnh tham chiếu', C.None);
+        it.tooltip = 'Ảnh tham chiếu dùng chung của tập — danh bạ @[TÊN], prompt, cỡ ảnh (tỉ lệ · độ phân giải), cảnh dùng, file ảnh';
+        it.contextValue = 'refs';
+        it.command = { command: 'aiFilmStudio.openStep', title: '', arguments: ['tham-chieu', { ep: n.ep.id }] };
         return it;
       }
       case 'blender': {

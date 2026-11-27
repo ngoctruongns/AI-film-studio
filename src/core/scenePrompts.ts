@@ -54,17 +54,26 @@ export function sharedPromptIndex(text: string): Map<string, { line: number; tex
   const lines = splitLines(text);
   const out = new Map<string, { line: number; text: string }>();
   let inFence = false;
-  const starts: { line: number; names: string[] }[] = [];
+  const owned = new Set<string>();
+  // own = khối mở bằng tên file in đậm "**`EP01_REF_TÊN`**" (1.9.0) — riêng của một ảnh, thắng dòng "**@[A]** · **@[B]**" gom nhiều ảnh
+  const starts: { line: number; names: string[]; own?: boolean }[] = [];
   lines.forEach((l, i) => {
     if (/^\s*```/.test(l)) inFence = !inFence;
     if (inFence) return;
+    const file = /^\s*\*\*`?EP\d+_REF_([A-Z0-9_]+)`?\*\*/.exec(l);
     if (/^\s*\*\*@\[/.test(l)) starts.push({ line: i, names: [...l.matchAll(/\*\*@\[([A-Z0-9_]+)\]\*\*/g)].map((m) => m[1]) });
+    else if (file) starts.push({ line: i, names: [file[1]], own: true });
     else if (/^#{1,6}\s/.test(l)) starts.push({ line: i, names: [] });
+    // sổ ảnh thật: "**Ra:** `EP01_REF_DC_QUAN_HO` → cắt `EP01_REF_DON_QUAN_HO`" — mục đang mở là prompt của các ảnh đó
+    else if (/^\s*\*\*Ra:\*\*/.test(l) && starts.length) starts[starts.length - 1].names.push(...[...l.matchAll(/EP\d+_REF_([A-Z0-9_]+)/g)].map((m) => m[1]));
   });
   starts.forEach((s, k) => {
     const end = k + 1 < starts.length ? starts[k + 1].line : lines.length;
     const block = lines.slice(s.line, end).join('\n').trim();
-    for (const n of s.names) if (!out.has(n)) out.set(n, { line: s.line, text: block });
+    for (const n of s.names) if (!out.has(n) || (s.own && !owned.has(n))) {
+      out.set(n, { line: s.line, text: block });
+      if (s.own) owned.add(n);
+    }
   });
   return out;
 }

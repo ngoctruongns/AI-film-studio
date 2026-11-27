@@ -7,12 +7,15 @@ import { splitLines } from './markdown';
 export interface IdeaField {
   /** tiêu đề mục ## trong file — cũng là nhãn ô trong form */
   label: string;
-  /** text = ô chữ nhiều dòng · choice = chọn một (vẫn gõ được giá trị khác) */
-  kind?: 'text' | 'choice';
+  /** text = ô chữ nhiều dòng · line = ô một dòng (vd. tên phim) · choice = chọn một (vẫn gõ được giá trị khác) */
+  kind?: 'text' | 'line' | 'choice';
   choices?: string[];
   hint?: string;
   /** tên biến cho prompt AI: {{key}} = nội dung ô (vd. thoiLuong) — tool cũng đọc ô key 'thoiLuong' làm khung thời lượng tập */
   key?: string;
+  /** nút ✨ Gợi ý cạnh ô: AI đọc các ô khác của form (kể cả chưa lưu) + kịch bản tóm tắt → danh sách phương án, bấm "Dùng" điền vào ô.
+   *  true = prompt mặc định · { prompt: 'prompts/goi-y-ten-phim.md' } = mẫu riêng trong .studio/ · label = chữ trên nút */
+  suggest?: boolean | { prompt?: string; label?: string; count?: number };
 }
 
 export interface IdeaConfig {
@@ -80,4 +83,67 @@ export function episodeDuration(root: string, cfg: IdeaConfig | undefined, fallb
   const text = ideaVars(root, cfg)['thoiLuong'] ?? '';
   const d = parseDuration(text);
   return { text, min: d.min, max: d.max ?? fallbackCap };
+}
+
+/** Mẫu prompt mặc định của nút ✨ Gợi ý (khi project không có file mẫu riêng). Biến: {{field}} {{form}} {{current}} {{synopsis}} {{request}} {{count}} */
+export const DEFAULT_SUGGEST_PROMPT = `# ✨ GỢI Ý "{{field}}"
+
+Tác giả đang điền form ① Ý tưởng + phong cách của dự án phim. Dựa vào **mọi thông tin đã nhập** dưới đây, đề xuất **{{count}} phương án** cho ô **{{field}}**.
+
+## Form ① (các ô đã nhập)
+{{form}}
+
+## Kịch bản tóm tắt
+{{synopsis}}
+
+## Giá trị hiện tại của ô
+{{current}}
+
+## Yêu cầu thêm của tác giả
+{{request}}
+
+**Trả về đúng một danh sách đánh số, mỗi phương án một dòng, không gì khác:**
+\`1. **<phương án>** — <một câu: vì sao hợp, gợi hướng phong cách / cảm xúc gì>\``;
+
+export function suggestLabel(f: IdeaField): string {
+  return (typeof f.suggest === 'object' && f.suggest.label) || `✨ Gợi ý ${f.label.toLowerCase()}`;
+}
+
+/** Ghép prompt gợi ý cho ô thứ k. values = giá trị theo nhãn (lấy từ form đang mở, kể cả chưa lưu). */
+export function suggestPrompt(tpl: string | undefined, cfg: IdeaConfig, k: number, values: Record<string, string>, synopsis: string, request: string): string {
+  const f = cfg.fields[k];
+  const count = (typeof f.suggest === 'object' && f.suggest.count) || 8;
+  const form = cfg.fields
+    .filter((x, i) => i !== k)
+    .map((x) => `### ${x.label}\n${(values[x.label] ?? '').trim() || '(trống)'}`)
+    .join('\n\n');
+  const vars: Record<string, string> = {
+    field: f.label,
+    count: String(count),
+    form,
+    current: (values[f.label] ?? '').trim() || '(trống)',
+    synopsis: synopsis.trim() || '(chưa có)',
+    request: request.trim() || '(không có)',
+  };
+  return (tpl || DEFAULT_SUGGEST_PROMPT).replace(/\{\{(\w+)\}\}/g, (all, x) => vars[x] ?? all);
+}
+
+/** Đọc danh sách AI trả về: "1. **Tên** — lý do" · "- Tên — lý do" · "1) Tên: lý do". Bỏ dòng không phải mục danh sách. */
+export function parseSuggestions(text: string): { value: string; why: string }[] {
+  const out: { value: string; why: string }[] = [];
+  for (const raw of splitLines(text)) {
+    const m = /^\s*(?:\d+[.)]|[-*•])\s+(.+)$/.exec(raw);
+    if (!m) continue;
+    const body = m[1].trim();
+    let value: string, why: string;
+    const b = /^\*\*(.+?)\*\*\s*(?:[—–:-]\s*)?(.*)$/.exec(body);
+    if (b) [value, why] = [b[1], b[2]];
+    else {
+      const d = /^(.+?)\s+[—–]\s+(.*)$/.exec(body) ?? /^(.+?):\s+(.*)$/.exec(body);
+      [value, why] = d ? [d[1], d[2]] : [body, ''];
+    }
+    value = value.replace(/^[*_"“]+|[*_"”]+$/g, '').trim();
+    if (value) out.push({ value, why: why.trim() });
+  }
+  return out;
 }
