@@ -43,6 +43,10 @@ export interface RegistryEntry {
 export interface RefRow {
   /** tên ảnh (đã chuẩn) */
   name: string;
+  /** tên file đầy đủ để gọi trong prompt / lưu ảnh: EP00_REF_DCT_GOC (1.9.4) */
+  full: string;
+  /** ảnh mạng `W_…` — tải theo sổ link (tab 🌐), không cần prompt / danh bạ (1.9.4) */
+  web?: boolean;
   /** dòng danh bạ ảnh này thuộc về (tên trùng, hoặc tiền tố dài nhất: DCT ← DCT_GOC) */
   entry?: RegistryEntry;
   prompt?: { file: string; line: number; text: string };
@@ -218,10 +222,14 @@ function buildReport(root: string, regAbs: string | undefined, sharedFiles: stri
     for (const a of aliasPrefixes) if (base.startsWith(a)) base = base.slice(a.length);
     return [name, ...aliasPrefixes.map((a) => a + base), base].map((n) => prompts.get(n)).find(Boolean);
   };
+  const fullOf = (n: string) => (mediaPrefix && !n.startsWith(mediaPrefix) ? mediaPrefix + n : n);
+  const isWeb = (n: string) => /^(REF_)?W_/.test(n);
   const rows: RefRow[] = [...names].map((name) => {
     const p = viaAlias(name);
     return {
       name,
+      full: fullOf(name),
+      web: isWeb(name) || undefined,
       entry: entryOf(name),
       prompt: p,
       khung: p ? parseKhung(p.text, name) : undefined,
@@ -233,14 +241,16 @@ function buildReport(root: string, regAbs: string | undefined, sharedFiles: stri
   rows.sort((a, b) => gi(a) - gi(b) || a.name.localeCompare(b.name));
   const issues: RefIssue[] = [];
   for (const r of rows) {
+    const f = r.full;
     if (r.entry?.dropped) {
-      if (r.usedIn.length) issues.push({ severity: 'warning', name: r.name, message: `${r.name} đã bỏ trong danh bạ nhưng cảnh ${r.usedIn.join(', ')} vẫn nạp` });
+      if (r.usedIn.length) issues.push({ severity: 'warning', name: r.name, message: `${f} đã bỏ trong danh bạ nhưng cảnh ${r.usedIn.join(', ')} vẫn nạp` });
       continue;
     }
-    if (!r.entry && r.usedIn.length) issues.push({ severity: 'warning', name: r.name, message: `${r.name} — cảnh ${r.usedIn.join(', ')} nạp nhưng danh bạ chưa có` });
-    if (!r.prompt && r.usedIn.length) issues.push({ severity: 'warning', name: r.name, message: `${r.name} — cảnh ${r.usedIn.join(', ')} nạp nhưng chưa có prompt` });
-    if (r.prompt && !r.khung) issues.push({ severity: 'info', name: r.name, message: `${r.name} — prompt chưa ghi **Cỡ ảnh:** (tỉ lệ · độ phân giải)` });
-    if (r.entry && !r.usedIn.length && (r.prompt || r.entry.name === r.name)) issues.push({ severity: 'info', name: r.name, message: `${r.name} — không cảnh nào nạp` });
+    if (r.web) continue;   // ảnh mạng: kiểm ở tab 🌐 Tài nguyên mạng (sổ link), không cần prompt / danh bạ
+    if (!r.entry && r.usedIn.length) issues.push({ severity: 'warning', name: r.name, message: `${f} — cảnh ${r.usedIn.join(', ')} nạp nhưng danh bạ chưa có` });
+    if (!r.prompt && r.usedIn.length) issues.push({ severity: 'warning', name: r.name, message: `${f} — cảnh ${r.usedIn.join(', ')} nạp nhưng chưa có prompt` });
+    if (r.prompt && !r.khung) issues.push({ severity: 'info', name: r.name, message: `${f} — prompt chưa ghi **Cỡ ảnh:** (tỉ lệ · độ phân giải)` });
+    if (r.entry && !r.usedIn.length && (r.prompt || r.entry.name === r.name)) issues.push({ severity: 'info', name: r.name, message: `${f} — không cảnh nào nạp` });
   }
   return { registryFile: regAbs && fs.existsSync(regAbs) ? rel(regAbs) : undefined, promptFiles: sharedFiles, rows, issues };
 }

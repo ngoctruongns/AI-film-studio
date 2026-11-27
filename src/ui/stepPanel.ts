@@ -1054,7 +1054,9 @@ export class StepPanel {
     const img = (abs: string) => this.panel.webview.asWebviewUri(vscode.Uri.file(abs)).toString();
     const rows = rep.rows.map((r) => ({
       name: r.name,
-      group: r.entry?.group || 'Chưa vào danh bạ',
+      full: r.full,
+      web: !!r.web,
+      group: r.entry?.group || (r.web ? 'Ảnh mạng (_W) — tải ở tab 🌐 Tài nguyên mạng' : 'Chưa vào danh bạ'),
       entry: r.entry?.name,
       what: r.entry?.what ? r.entry.what.slice(0, 160) + (r.entry.what.length > 160 ? '…' : '') : '',
       regLine: r.entry?.line,
@@ -1077,7 +1079,7 @@ export class StepPanel {
       promptFiles: rep.promptFiles.filter((f) => this.studio.exists(f)),
       rows,
       issues: rep.issues,
-      missing: live.filter((r) => !r.entry && r.usedIn.length).map((r) => r.name),
+      missing: live.filter((r) => !r.entry && !r.web && r.usedIn.length).map((r) => r.name),
       stats: { total: live.length, prompt: live.filter((r) => r.prompt).length, khung: live.filter((r) => r.khung).length, media: live.filter((r) => r.media.length).length },
       text: refReportText(rep),   // ngữ cảnh cho khung chat
     };
@@ -1817,11 +1819,11 @@ function refsBody(ed) {
   for (const r of ed.rows) {
     if (r.group !== g) { g = r.group; h += '<tr><td colspan="7" style="padding-top:8px"><b>' + esc(g) + '</b></td></tr>'; }
     let copy = '';
-    if (r.code) { const k = 'r' + (++copyN); copyText[k] = r.code; copy = ' <button class="link" data-copy="' + k + '" data-label="prompt ' + esc(r.name) + '">📋 chép</button>'; }
-    const pr = r.prompt ? '<a data-open="' + esc(r.prompt.file) + '" data-line="' + r.prompt.line + '">xem</a>' + copy : '<span class="err">thiếu</span>';
+    if (r.code) { const k = 'r' + (++copyN); copyText[k] = r.code; copy = ' <button class="link" data-copy="' + k + '" data-label="prompt ' + esc(r.full || r.name) + '">📋 chép</button>'; }
+    const pr = r.prompt ? '<a data-open="' + esc(r.prompt.file) + '" data-line="' + r.prompt.line + '">xem</a>' + copy : (r.web ? '<span class="muted">ảnh mạng</span>' : '<span class="err">thiếu</span>');
     const kh = r.khung ? esc(r.khung) : (r.prompt ? '<span class="err">—</span>' : '');
     const med = r.media.length ? r.media.map((m) => '<span title="' + esc(m.name) + '"><img src="' + esc(m.src) + '" style="height:40px;margin-right:3px;vertical-align:middle"></span>').join('') + ' <span class="muted">' + r.media.length + '</span>' : '<span class="muted">—</span>';
-    const nm = '<b>' + esc(r.name) + '</b>' + (r.entry && r.entry !== r.name ? ' <span class="muted">← ' + (r.regLine !== undefined && ed.registry ? '<a data-open="' + esc(ed.registry) + '" data-line="' + r.regLine + '">@[' + esc(r.entry) + ']</a>' : '@[' + esc(r.entry) + ']') + '</span>' : '');
+    const nm = '<b style="white-space:nowrap">' + esc(r.full || r.name) + '</b>' + (r.entry && r.entry !== r.name ? '<br><span class="muted">← ' + (r.regLine !== undefined && ed.registry ? '<a data-open="' + esc(ed.registry) + '" data-line="' + r.regLine + '">@[' + esc(r.entry) + ']</a>' : '@[' + esc(r.entry) + ']') + '</span>' : '');
     h += '<tr' + (r.dropped ? ' style="opacity:.45"' : '') + '><td>' + nm + '</td><td>' + esc(r.what) + '</td><td>' + (r.usedIn.length ? esc(r.usedIn.join(', ')) : '<span class="muted">—</span>') + '</td><td>' + pr + '</td><td>' + kh + '</td><td>' + med + '</td><td>' + esc(r.status) + '</td></tr>';
   }
   return h + '</table></div><p class="muted">Mỗi ảnh ghi một dòng <code>**Cỡ ảnh:** 16:9 · 2K</code> (tỉ lệ · độ phân giải) trong khối prompt — <b>2K</b> mặc định · <b>4K</b> chỉ đại cảnh cần zoom / pan (hạn chế) · <b>1K</b> ảnh ít chi tiết. File ảnh tìm theo tên <code>' + esc(ed.prefix) + '&lt;TÊN&gt;</code> trong thư mục render / media của máy này.' + (ed.ep ? '' : ' Ảnh cấp dự án dùng từ <b>hai tập trở lên</b>; cảnh gọi <code>@[REF_TÊN]</code>, Seedance <code>@REF_TÊN</code>.') + '</p>';
