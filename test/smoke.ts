@@ -19,6 +19,8 @@ import { appendRegistry, mediaKind, saveName } from '../src/core/mediaLibrary';
 import { projectRefUsage } from '../src/core/references';
 import { lockedRows, protectSections, protectTable } from '../src/core/protect';
 import { buildReviewPrompt, parseReview, replaceSubsection, PROPOSAL_OPEN, PROPOSAL_CLOSE } from '../src/core/clipReview';
+import { PromptSourceLedger, SceneSource, acceptSource, checkSources, sceneLinesText, sceneRowText } from '../src/core/promptSource';
+import { buildBreakdownPrompt, buildShots, parseBlacks, parseCuts, parseDuration as ffDuration, pickFrames } from '../src/core/videoBreakdown';
 
 const root = path.resolve(process.argv[2] ?? path.join(__dirname, '../../../../..'));
 const cfg = loadStudioConfig(root);
@@ -286,4 +288,54 @@ import { appendAttempt, attemptStats, parseAttempts } from '../src/core/attempts
     && rep.includes('cũ F05') && rep.includes('ref F06') && rep.includes('### Ảnh 1') && bp.includes(PROPOSAL_OPEN) && bp.includes('1. V1 · 0,3 s');
   console.log(`Vòng sửa clip: tách đề xuất + thay tiểu mục ${okRv ? '✓' : '✗ ' + rep}`);
   if (!okRv) process.exitCode = 1;
+}
+
+// ⚠ prompt cũ (2.0.0): dòng cảnh bỏ cột Trạng thái · câu lời của cảnh · 3 luật so sổ
+{
+  const pp: any = { sceneTable: { codeColumn: 'Mã', statusColumn: 'Trạng thái' }, linesTable: { codeColumn: 'Mã', statusColumn: 'Trạng thái' }, status: { dropped: ['❌', '⛔'] } };
+  const canh = ['| Mã | Giây | Hình | Trạng thái |', '|---|---|---|---|', '| **A01** | 5 | pháo  bắn | ✅ |', '| **A02** | 4 | tay | ⬜ |'].join('\n');
+  const loi = ['| Mã | Mã cũ | Lời | Trạng thái |', '|---|---|---|---|', '| A01_L1 | — | Hà Nội. | ⬜ nháp |', '| A01_L2 | — | bỏ | ⛔ bỏ |', '| A010_L1 | — | khác | ⬜ |'].join('\n');
+  const row = sceneRowText(canh, 'A01', pp);
+  const rowOk = row === '- Giây: 5\n- Hình: pháo bắn' && sceneRowText(canh.replace('✅', '⬜ chờ'), 'A01', pp) === row;
+  const lt = sceneLinesText(loi, 'A01', pp);
+  const ltOk = lt === '- A01_L1 · Lời: Hà Nội.';
+  const src = (canhH: string, loiH: string, promptH: string): SceneSource => ({ key: 'EP00_A01', ep: 'EP00', scene: 'A01', text: { canh: '', loi: '' }, hashes: { canh: canhH, loi: loiH, prompt: promptH }, promptFile: 'x', promptLine: 3 });
+  const L: PromptSourceLedger = { version: 1, scenes: {} };
+  const r1 = checkSources([src('c1', 'l1', 'p1')], L);              // mốc đầu
+  const r2 = checkSources([src('c1', 'l1', 'p2')], L);              // chỉ sửa prompt → ghi băm prompt, không báo
+  const r3 = checkSources([src('c2', 'l1', 'p2')], L);              // cảnh đổi, prompt chưa → ⚠
+  const r4 = checkSources([src('c2', 'l2', 'p2')], L);              // lời cũng đổi → ⚠ cả hai
+  const r5 = checkSources([src('c2', 'l2', 'p3')], L);              // prompt soạn lại → hết ⚠, mốc mới
+  const r6 = checkSources([src('c3', 'l2', 'p3')], L);
+  acceptSource(src('c3', 'l2', 'p3'), L);                            // ✔ prompt vẫn đúng
+  const r7 = checkSources([src('c3', 'l2', 'p3')], L);
+  const ckOk = r1.changed && r1.restamp.length === 1 && !r1.stale.length && r2.changed && !r2.stale.length && L.scenes['EP00_A01'].prompt === 'p3'
+    && r3.stale[0]?.changed.join() === 'bảng cảnh' && r4.stale[0]?.changed.join() === 'bảng cảnh,lời' && !r5.stale.length && r5.restamp.length === 1
+    && r6.stale.length === 1 && !r7.stale.length && !r7.changed;
+  console.log(`Prompt cũ: dòng cảnh ${rowOk ? '✓' : '✗ ' + JSON.stringify(row)} · câu lời ${ltOk ? '✓' : '✗ ' + JSON.stringify(lt)} · luật so sổ ${ckOk ? '✓' : '✗'}`);
+  if (!rowOk || !ltOk || !ckOk) process.exitCode = 1;
+
+  // nguồn thật của dự án: mọi cảnh có mục prompt đều tính được băm
+  const { collectSources } = require('../src/core/promptSource');
+  const srcs = collectSources(model);
+  console.log(`Prompt cũ — dự án thật: ${srcs.length} cảnh có mục prompt`);
+}
+
+// 🎞 phân tích video mẫu (2.0.0): đọc stderr ffmpeg · chia shot · chọn khung · prompt
+{
+  const err = [
+    '  Duration: 00:00:12.50, start: 0.000000, bitrate: 1 kb/s',
+    '[Parsed_showinfo_3 @ 0x1] n:   0 pts:  48000 pts_time:4        duration: 512',
+    '[Parsed_showinfo_3 @ 0x1] n:   1 pts:  49000 pts_time:4.1      duration: 512',   // chớp → gộp
+    '[blackdetect @ 0x2] black_start:8 black_end:9 black_duration:1',
+  ].join('\n');
+  const dur = ffDuration(err)!;
+  const shots = buildShots(dur, parseCuts(err), parseBlacks(err));
+  const shOk = dur === 12.5 && shots.map((s) => `${s.start}-${s.end}${s.black ? 'B' : ''}`).join(' ') === '0-4 4-8 8-9B 9-12.5';
+  const f2 = pickFrames(shots, 40), f1 = pickFrames(shots, 4), f0 = pickFrames(shots, 2);
+  const frOk = f2.length === 6 && f2.every((f) => f.shot !== 3) && f1.length === 3 && f1.every((f) => f.pos === 'giữa') && f0.length === 2;
+  const bp = buildBreakdownPrompt({ video: 'mau.mp4', measured: { duration: dur, shots, blacks: parseBlacks(err) }, frames: f2, vocab: { Cỡ: ['MS (trung)'] }, guides: [], note: '' });
+  const bpOk = bp.includes('| 3 | 0:08,0 | 1,00 | ⬛ màn đen |') && bp.includes('1. shot 1 · đầu · 1,00 s') && bp.includes('**Cỡ:** MS (trung)') && bp.includes('## Bảng shot');
+  console.log(`Phân tích video mẫu: chia shot ${shOk ? '✓' : '✗ ' + JSON.stringify(shots)} · chọn khung ${frOk ? '✓' : '✗'} · prompt ${bpOk ? '✓' : '✗'}`);
+  if (!shOk || !frOk || !bpOk) process.exitCode = 1;
 }

@@ -5,12 +5,14 @@ import { Scope } from './core/config';
 import { StepTarget } from './core/context';
 import { registerCommands } from './ui/commands';
 import { BlenderPanel, blenderSocket } from './ui/blenderPanel';
+import { BoardPanel } from './ui/boardPanel';
 import { Dashboard } from './ui/dashboard';
 import { GridPanel } from './ui/gridPanel';
 import { ModelRegistry } from './ui/models';
 import { SettingsPanel } from './ui/settingsPanel';
 import { StepPanel } from './ui/stepPanel';
 import { Studio } from './ui/studio';
+import { registerVideoBreakdown } from './ui/videoBreakdown';
 import { NotesTree, ProjectNode, ProjectTree, nodeTarget } from './ui/trees';
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -105,6 +107,15 @@ export function activate(context: vscode.ExtensionContext): void {
     }
     if (ep) BlenderPanel.open(studio, ep);
   });
+  reg('aiFilmStudio.openBoard', async (arg?: ProjectNode | { ep?: string }) => {
+    let ep = arg && 'kind' in arg ? ('ep' in arg ? arg.ep.id : undefined) : arg?.ep;
+    if (!ep) {
+      const eps = (studio.model?.episodes ?? []).filter((e) => !e.legacy);
+      const p = eps.length === 1 ? { e: eps[0].id } : await vscode.window.showQuickPick(eps.map((e) => ({ label: e.id, description: e.slug, e: e.id })), { placeHolder: 'Xếp thẻ của tập nào?' });
+      ep = p?.e;
+    }
+    if (ep) BoardPanel.open(studio, models, ep);
+  });
   reg('aiFilmStudio.blenderPing', async () => {
     const out = await blenderSocket(studio, "import bpy\nprint('AFS_OK:' + bpy.app.version_string + ' | ' + (bpy.data.filepath or '(chưa lưu)'))");
     return /AFS_OK:(.*)/.exec(out)?.[1]?.trim() ?? out.trim();
@@ -112,6 +123,7 @@ export function activate(context: vscode.ExtensionContext): void {
   reg('aiFilmStudio.setApiKey', () => SettingsPanel.show(studio, models));
   reg('aiFilmStudio.testModel', () => SettingsPanel.show(studio, models));
   registerCommands(context, studio);
+  registerVideoBreakdown(context, studio, models);   // 🎞 phân tích video mẫu (2.0.0)
 
   studio.load();
 }

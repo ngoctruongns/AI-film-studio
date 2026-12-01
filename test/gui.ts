@@ -86,7 +86,17 @@ function fakeLlm(): Promise<{ port: number; close: () => void }> {
       let content = 'OK';
       // trả lại nội dung hiện tại + một dòng đánh dấu → kiểm được luồng diff / Nhận
       const cur = /<hien-tai path="[^"]*">\n([\s\S]*?)\n<\/hien-tai>/.exec(prompt);
-      if (prompt.includes('# 🖼 ẢNH THAM CHIẾU DÙNG CHUNG'))
+      if (prompt.includes('# 🃏 XẾP THẺ — AI ĐỀ XUẤT')) {
+        const ids = [...prompt.matchAll(/^\| ([A-Z]\d{2}) \| /gm)].map((x) => x[1]);
+        const energy = Object.fromEntries(ids.map((id, i) => [id, (i % 5) + 1]));
+        content = 'Đây là đề xuất:\n```json\n' + JSON.stringify({
+          name: 'AI THỬ · mở bằng ' + ids[2], rationale: 'ý đồ thử' + (prompt.includes('Ý THỬ CỦA NGƯỜI DÙNG') ? ' · đã nhận ý' : ''), energy,
+          newCards: [{ key: 'N1', kind: 'chu', text: 'CHỮ AI THỬ', seconds: 2 }],
+          columns: [{ title: 'Cold open', cards: [{ id: ids[2], seconds: 1.5 }, { id: 'N1' }] }, { title: 'Hồi 1', cards: [ids[0], { id: 'Z99' }, { id: ids[2] }] }],
+          parked: ids.slice(3),
+        }) + '\n```';
+      }
+      else if (prompt.includes('# 🖼 ẢNH THAM CHIẾU DÙNG CHUNG'))
         content = '<<<BEGIN>>>\n## Bổ sung — AI\n\n### `EP01_REF_NGHE_TONG` — thượng hoàng\n**@[NGHE_TONG]**\n**Cỡ ảnh:** 16:9 · 4K\n```\nprompt thử NGHE_TONG\n```\n<<<END>>>';
       else if (prompt.includes('# ✨ GỢI Ý "Tên phim"'))
         content = 'Gợi ý:\n1. **TÊN THỬ MỘT** — lý do một\n2. **TÊN THỬ HAI** — lý do hai';
@@ -176,7 +186,7 @@ async function main() {
     { id: 'fake', provider: 'openai-compatible', model: 'fake-a', apiBase: `http://127.0.0.1:${llm.port}/v1` },
     { id: 'fake2', provider: 'openai-compatible', model: 'fake-b', apiBase: `http://127.0.0.1:${llm.port}/v1`, price: { input: 1, output: 2 } },
   ];
-  V.settingsStore['aiFilmStudio.stepModels'] = { 'danh-gia-clip': 'fake', 'chia-canh': 'fake', 'kich-ban-tap': 'fake', 'chia-tap': 'fake', 'dan-y-cac-tap': 'fake', 'dan-y': 'fake', chat: 'fake', 'y-tuong': 'fake', 'tham-chieu': 'fake', 'tai-nguyen': 'fake' };
+  V.settingsStore['aiFilmStudio.stepModels'] = { 'danh-gia-clip': 'fake', 'chia-canh': 'fake', 'kich-ban-tap': 'fake', 'chia-tap': 'fake', 'dan-y-cac-tap': 'fake', 'dan-y': 'fake', chat: 'fake', 'y-tuong': 'fake', 'tham-chieu': 'fake', 'tai-nguyen': 'fake', 'xep-the': 'fake' };
 
   const ext = require('../src/extension');
   const ctx = V.fakeContext(TOOL);
@@ -896,6 +906,77 @@ async function main() {
   await kt.settle(10);
   const kLoi = fs.readFileSync(ep1.ep.segments.find((x: any) => x.code === 'K').files.loi, 'utf8');
   ok(new RegExp(`${added} \\|[^\\n]*Câu thoại thử nghiệm`).test(kLoi), 'lưu → câu mới vào K_loi.md');
+
+  console.log('\n[17] 🃏 Xếp thẻ — kéo thả thẻ cảnh, phương án, năng lượng, xem lướt');
+  {
+    await V.commands.executeCommand('aiFilmStudio.openBoard', { ep: 'EP01' });
+    const bd = V.panels.find((p) => p.viewType === 'aiFilmStudio.board')!;
+    await bd.settle(10);
+    await waitFor(() => bd.$$('.col').length > 2 && bd.$$('.cd').length > 5, `bảng mở: ${bd.$$('.col').length} cột · ${bd.$$('.cd').length} thẻ`);
+    const jf = path.join(ep1.ep.dir, 'xep-the.json');
+    ok(!fs.existsSync(jf), 'mở bảng chưa ghi file (chỉ ghi khi đổi)');
+    const W = bd.dom!.window as any;
+    const fire = (el: Element, type: string, y = 0) => {
+      const ev = new W.Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, 'dataTransfer', { value: { setData() {}, effectAllowed: '', dropEffect: '' } });
+      Object.defineProperty(ev, 'clientY', { value: y });
+      el.dispatchEvent(ev);
+    };
+    const sel = bd.$('#plan') as HTMLSelectElement;
+    sel.value = 'p2';
+    sel.dispatchEvent(new W.Event('change', { bubbles: true }));
+    await waitFor(() => !!bd.$('[data-list="cold"]'), 'đổi sang phương án cấu trúc trailer → có cột Cold open');
+    const first = bd.$('[data-list="__tray"] .cd') as HTMLElement;
+    const fid = first.dataset.id!;
+    fire(first, 'dragstart');
+    fire(bd.$('[data-list="cold"]')!, 'dragover');
+    fire(bd.$('[data-list="cold"]')!, 'drop');
+    await sleep(20);
+    ok(bd.$(`[data-list="cold"] .cd[data-id="${fid}"]`), `kéo ${fid} từ Chưa xếp sang Cold open`);
+    (bd.$(`[data-list="cold"] .cd[data-id="${fid}"] .en b[data-en="4"]`) as HTMLElement).click();
+    (bd.$('#ctext') as HTMLInputElement).value = '1873 · 1882 · 1883';
+    (bd.$('#addCard') as HTMLElement).click();
+    await sleep(600);
+    await bd.settle(10);
+    await waitFor(() => fs.existsSync(jf), 'tự lưu xep-the.json');
+    const saved = JSON.parse(fs.readFileSync(jf, 'utf8'));
+    const p2 = saved.plans.find((p: any) => p.id === 'p2');
+    ok(saved.active === 'p2' && p2.cells.cold[0] === fid && saved.energy[fid] === 4, `JSON: phương án p2 · cold = [${p2.cells.cold}] · năng lượng ${fid} = ${saved.energy[fid]}`);
+    ok(Object.values(saved.custom).some((c: any) => c.text === '1873 · 1882 · 1883'), 'thẻ chữ mới vào kho thẻ thêm');
+    const md = fs.readFileSync(path.join(ep1.ep.dir, 'xep-the.md'), 'utf8');
+    ok(md.includes('## ⭐ Phương án 1') && md.includes(`| 1 | Cold open | ${fid} |`), 'xep-the.md: phương án đang chọn đứng đầu, dòng 1 = Cold open');
+    const cuBefore = bd.$$('.cd.cu').length;
+    (bd.$('#undo') as HTMLElement).click();
+    await sleep(20);
+    ok(cuBefore === 1 && bd.$$('.cd.cu').length === 0, `hoàn tác → thẻ chữ vừa thêm biến mất (${cuBefore} → ${bd.$$('.cd.cu').length})`);
+    (bd.$('#play') as HTMLElement).click();
+    await sleep(20);
+    ok(!(bd.$('#show') as any).hidden && /Cold open/.test(bd.$('#sPos')?.textContent ?? ''), `▶ Xem lướt: ${bd.$('#sPos')?.textContent}`);
+    bd.doc.dispatchEvent(new W.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    ok((bd.$('#show') as any).hidden, 'Esc đóng xem lướt');
+    await sleep(600);
+    await bd.settle(10);
+
+    // ✨ AI đề xuất
+    const nPlans = (bd.$('#plan') as HTMLSelectElement).options.length;
+    (bd.$('#aiNote') as HTMLTextAreaElement).value = 'Ý THỬ CỦA NGƯỜI DÙNG';
+    (bd.$('#aiBase') as HTMLInputElement).checked = true;
+    V.answers.push({ kind: 'info', value: '✨ Gửi fake' });
+    (bd.$('#aiGo') as HTMLElement).click();
+    await bd.settle(20);
+    await waitFor(() => (bd.$('#plan') as HTMLSelectElement).options.length === nPlans + 1, `✨ AI đề xuất → thêm phương án: ${(bd.$('#plan') as HTMLSelectElement).selectedOptions[0]?.textContent}`);
+    const askSent = lastRequest.messages?.[1]?.content ?? '';
+    ok(askSent.includes('Ý THỬ CỦA NGƯỜI DÙNG') && askSent.includes('## Phương án đang xem') && askSent.includes('| Mã | Đoạn | Tiêu đề |'), 'prompt gửi AI có: ý người dùng · phương án đang xem · bảng thẻ');
+    const coldIds = bd.$$('.col:nth-child(2) .cd').map((x) => x.dataset.id);
+    ok(coldIds.length === 2 && /^X\d+$/.test(coldIds[1] ?? "") && bd.$$('.cd.cu textarea').some((t: any) => t.value === 'CHỮ AI THỬ'), `cột 1 = ${coldIds.join(', ')} (thẻ mới N1 → mã X…)`);
+    ok(/đã nhận ý/.test((bd.$('#planNote') as HTMLTextAreaElement).value) && /AI · fake/.test(bd.$('#planSrc')?.textContent ?? ''), 'ý đồ AI vào ô ý đồ phương án + dòng nguồn');
+    ok(V.log.some((l: string) => /Z99/.test(l) && /hai lần/.test(l)), 'mã lạ Z99 + thẻ xếp hai lần → cảnh báo');
+    await sleep(600);
+    await bd.settle(10);
+    const s2 = JSON.parse(fs.readFileSync(jf, 'utf8'));
+    const ap = s2.plans.find((p: any) => p.id === s2.active);
+    ok(ap.source && ap.seconds && Object.values(ap.seconds).includes(1.5) && Object.keys(s2.energy).length > 5, `JSON: phương án AI (giây riêng phương án, ${Object.keys(s2.energy).length} thẻ có năng lượng)`);
+  }
 
   console.log('\n[10] Lỗi JS trong webview');
   for (const p of V.panels) await p.settle();

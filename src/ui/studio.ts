@@ -7,6 +7,7 @@ import { StudioConfig, hasStudio, loadStudioConfig } from '../core/config';
 import { ledgerPath, loadLedger, saveLedger, syncLedger } from '../core/codes';
 import { Issue, lintProject } from '../core/lint';
 import { Note, scanNotes } from '../core/notes';
+import { SceneSource, StaleScene, acceptSource, checkSources, collectSources, ledgerFile, loadSourceLedger, saveSourceLedger, snapshotDir, snapshotText, writeSnapshots } from '../core/promptSource';
 import { ProjectModel, scanProject } from '../core/scanner';
 
 export class Studio implements vscode.Disposable {
@@ -15,6 +16,9 @@ export class Studio implements vscode.Disposable {
   model?: ProjectModel;
   notes: Note[] = [];
   issues: Issue[] = [];
+  /** ⚠ prompt cũ — khóa EP00_A03 (core/promptSource.ts; chỉ khi project.yaml có promptSource) */
+  stale = new Map<string, StaleScene>();
+  private sources = new Map<string, SceneSource>();
   error?: string;
   readonly output = vscode.window.createOutputChannel('AI Film Studio');
 
@@ -82,6 +86,7 @@ export class Studio implements vscode.Disposable {
       const lp = ledgerPath(this.model);
       const ledger = loadLedger(lp);
       if (syncLedger(this.model, ledger)) saveLedger(lp, ledger);
+      this.checkPromptSources();
       this.error = undefined;
       vscode.commands.executeCommand('setContext', 'aiFilmStudio.ready', true);
     } catch (e: any) {
@@ -89,6 +94,54 @@ export class Studio implements vscode.Disposable {
       this.output.appendLine(this.error);
     }
     this.changed.fire();
+  }
+
+  /** ⚠ prompt cũ: so nguồn từng cảnh với sổ .studio/prompt-nguon.json, ghi sổ khi có mốc mới, thêm cảnh báo vào tab Problems */
+  private checkPromptSources(): void {
+    this.stale.clear();
+    this.sources.clear();
+    const cfg = this.model?.config.project.promptSource;
+    if (!this.model || !this.root || !cfg) return;
+    const list = collectSources(this.model);
+    list.forEach((s) => this.sources.set(s.key, s));
+    const file = ledgerFile(this.root, cfg);
+    const ledger = loadSourceLedger(file);
+    const r = checkSources(list, ledger);
+    if (r.changed) saveSourceLedger(file, ledger);
+    writeSnapshots(this.root, r.restamp);
+    for (const x of r.stale) {
+      this.stale.set(x.key, x);
+      this.issues.push({ file: x.promptFile, line: x.promptLine, severity: 'warning',
+        message: `${x.scene}: ${x.changed.join(' + ')} đã đổi sau lần cuối sửa prompt — soát lại prompt ⑨ / ⑩ (hoặc "✔ Prompt vẫn đúng" ở tab cảnh)` });
+    }
+  }
+
+  /** "✔ Prompt vẫn đúng" — nhận nguồn hiện tại của cảnh làm mốc */
+  acceptPrompt(key: string): void {
+    const s = this.sources.get(key);
+    const cfg = this.model?.config.project.promptSource;
+    if (!s || !this.root || !cfg) return;
+    const file = ledgerFile(this.root, cfg);
+    const ledger = loadSourceLedger(file);
+    acceptSource(s, ledger);
+    saveSourceLedger(file, ledger);
+    writeSnapshots(this.root, [s]);
+    this.refresh();
+  }
+
+  /** Diff nguồn lúc ghi mốc ↔ nguồn bây giờ (bản chụp chỉ có ở máy đã ghi mốc) */
+  async promptSourceDiff(key: string): Promise<void> {
+    const s = this.sources.get(key);
+    if (!s || !this.root) return;
+    const d = snapshotDir(this.root);
+    const before = path.join(d, `${key}.md`);
+    if (!fs.existsSync(before)) {
+      vscode.window.showInformationMessage(`Máy này chưa có bản chụp nguồn của ${key} (mốc ghi ở máy khác) — xem bảng cảnh / lời bằng git diff.`);
+      return;
+    }
+    const now = path.join(d, `${key}.hien-tai.md`);
+    fs.writeFileSync(now, snapshotText(s), 'utf8');
+    await vscode.commands.executeCommand('vscode.diff', vscode.Uri.file(before), vscode.Uri.file(now), `${key}: nguồn lúc viết prompt ↔ bây giờ`);
   }
 
   rel(abs: string): string {

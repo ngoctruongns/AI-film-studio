@@ -521,6 +521,12 @@ export class StepPanel {
         this.studio.refresh();
         return this.post();
       }
+      case 'promptStale':                                // ⚠ prompt cũ: xem thay đổi nguồn · ✔ prompt vẫn đúng (core/promptSource.ts)
+        if (m.act === 'ok') {
+          this.studio.acceptPrompt(String(m.key));
+          return this.post();
+        }
+        return this.studio.promptSourceDiff(String(m.key));
       case 'mdRender': {                                 // ô soạn markdown ở chế độ 👁 Xem
         const html = await renderMarkdown(this.studio, String(m.text ?? ''), path.join(this.studio.root ?? '.', 'x.md'));
         return void this.panel.webview.postMessage({ type: 'mdHtml', id: m.id, html });
@@ -970,7 +976,8 @@ export class StepPanel {
     // ảnh ⑨ đã lên kế hoạch (key frame + ảnh mạng) — tên trong tiêu đề tiểu mục
     const planned = sp.parts.filter((x) => stepOf(x.kind) === 'anh' && x.status !== 'dropped').flatMap((x) => x.names.filter((n) => /^EP\d+_/.test(n)));
     const base = { kind: step, scene: scene.code, ep: ep.id, file: pf ? this.studio.rel(pf) : undefined, line: sec?.start ?? 0, found: !!sec,
-      others: sp.parts.filter((x) => stepOf(x.kind) !== step).length, mediaRoot: this.studio.model?.mediaRoot, mediaFound: this.studio.model?.mediaFound };
+      others: sp.parts.filter((x) => stepOf(x.kind) !== step).length, mediaRoot: this.studio.model?.mediaRoot, mediaFound: this.studio.model?.mediaFound,
+      stale: this.studio.stale.get(`${ep.id}_${scene.code}`) ? { key: `${ep.id}_${scene.code}`, changed: this.studio.stale.get(`${ep.id}_${scene.code}`)!.changed } : undefined };
     const refs = (t: string) => {
       const r = loadRefs(t, ep.id).map((x: LoadRef) => ({ ...x, ...file(x.name), own: x.scene === scene.code }));
       return { chung: r.filter((x) => x.group === 'chung'), rieng: r.filter((x) => x.group === 'rieng') };
@@ -1743,7 +1750,10 @@ document.addEventListener('click', (e) => {
 function partsHtml(ed) {
   const src = ed.file ? 'mục <a data-open="' + esc(ed.file) + '" data-line="' + ed.line + '">' + esc(ed.scene) + '</a> trong ' + esc(ed.file) : 'file prompt của phân đoạn';
   const none = '<p class="muted">' + (ed.found ? 'Chưa có tiểu mục ' + (ed.kind === 'anh' ? 'ảnh' : 'video') : 'Chưa có mục ' + esc(ed.scene)) + ' trong ' + esc(ed.file || 'file prompt') + ' — bấm ✨ ở mục AI bên dưới để viết.</p>';
-  const media = ed.mediaFound ? '' : '<p class="warn">Chưa thấy thư mục media (' + esc(ed.mediaRoot || 'chưa đặt') + ') — mọi ảnh hiện ✗. Đặt ở Cài đặt AI → thư mục media.</p>';
+  const media = (ed.mediaFound ? '' : '<p class="warn">Chưa thấy thư mục media (' + esc(ed.mediaRoot || 'chưa đặt') + ') — mọi ảnh hiện ✗. Đặt ở Cài đặt AI → thư mục media.</p>')
+    + (ed.stale ? '<p class="warn">⚠ <b>Prompt có thể đã cũ</b> — ' + esc(ed.stale.changed.join(' + ')) + ' của ' + esc(ed.scene) + ' đã đổi sau lần cuối sửa prompt. Soát lại tiểu mục ảnh / video. '
+      + '<button class="sec" data-stale="diff" data-key="' + esc(ed.stale.key) + '">Xem thay đổi</button> '
+      + '<button class="sec" data-stale="ok" data-key="' + esc(ed.stale.key) + '">✔ Prompt vẫn đúng</button></p>' : '');
   if (ed.kind === 'anh') {
     let h = '<h2>⑨ Tạo ảnh — key frame của ' + esc(ed.scene) + ' <span class="muted">' + src + '</span></h2>' + media;
     if (ed.intro) h += '<div class="card">' + mdBlocks(ed.intro, 'cách làm ' + ed.scene) + '</div>';
@@ -1829,6 +1839,10 @@ function refsBody(ed) {
   return h + '</table></div><p class="muted">Mỗi ảnh ghi một dòng <code>**Cỡ ảnh:** 16:9 · 2K</code> (tỉ lệ · độ phân giải) trong khối prompt — <b>2K</b> mặc định · <b>4K</b> chỉ đại cảnh cần zoom / pan (hạn chế) · <b>1K</b> ảnh ít chi tiết. File ảnh tìm theo tên <code>' + esc(ed.prefix) + '&lt;TÊN&gt;</code> trong thư mục render / media của máy này.' + (ed.ep ? '' : ' Ảnh cấp dự án dùng từ <b>hai tập trở lên</b>; cảnh gọi <code>@[REF_TÊN]</code>, Seedance <code>@REF_TÊN</code>.') + '</p>';
 }
 document.addEventListener('click', (e) => { if (e.target.id === 'refAddMissing') vscode.postMessage({ type: 'refAddMissing' }); });
+document.addEventListener('click', (e) => {
+  const b = e.target.closest && e.target.closest('[data-stale]');
+  if (b) vscode.postMessage({ type: 'promptStale', act: b.dataset.stale, key: b.dataset.key });
+});
 function segTable(ed) {
   if (!ed.segments.length) return '<p class="muted">Chưa có phân đoạn — bấm ✨ Tạo phân đoạn.</p>';
   return '<table><tr><th>Mã</th><th>Phân đoạn</th><th>~Giây</th><th>Trạng thái</th><th>Cảnh</th><th></th></tr>' + ed.segments.map((x) =>

@@ -107,6 +107,8 @@ export interface ProjectConfig {
   /** ⑦ lưới bảng lời <X>_loi.md */
   /** ⑪ Tik (D-36, 17/11/2026) — bảng đoạn cắt 2–3 phút cho TikTok / Facebook / Shorts, file cấp tập (mặc định tik.md) */
   tikTable?: { file?: string; codeColumn?: string; nameColumn?: string; secondsColumn?: string; statusColumn?: string; statusChoices?: { value: string; label: string }[]; columnWidths?: Record<string, number> };
+  /** 🃏 xếp thẻ (2.0.1) — <tập>/xep-the.json + xep-the.md — core/storyboard.ts */
+  storyboard?: import('./storyboard').StoryboardConfig;
   linesTable?: { codeColumn: string; nameColumn?: string; statusColumn?: string; columnWidths?: Record<string, number>; suggest?: Record<string, string[]> };
   /** ⑨ prompt của cảnh + ảnh dùng chung — core/scenePrompts.ts */
   scenePrompts?: import('./scenePrompts').ScenePromptConfig;
@@ -122,6 +124,11 @@ export interface ProjectConfig {
   /** 🔁 vòng sửa clip ở ⑩ (20/11/2026) — ui/clipReview.ts: prompt = file trong .studio/ (luật soát của dự án) · inputs = hướng dẫn nạp kèm ·
    *  criteria = tiêu chí soát (mặc định lấy attemptLog.criteria) · frames = số khung tách từ clip (mặc định 8) · frameWidth px (mặc định 768) */
   clipReview?: { prompt?: string; inputs?: FileRef[]; criteria?: string[]; frames?: number; frameWidth?: number };
+  /** ⚠ prompt cũ (2.0.0): cảnh / lời đổi sau lần cuối prompt của cảnh được sửa — core/promptSource.ts. Có khóa này mới bật. */
+  promptSource?: import('./promptSource').PromptSourceConfig;
+  /** 🎞 phân tích video mẫu (2.0.0) — ui/videoBreakdown.ts + core/videoBreakdown.ts: outDir = thư mục ghi kết quả · prompt = mẫu trong .studio/ ·
+   *  threshold = ngưỡng dò cắt cảnh · maxFrames = trần số khung gửi AI · frameWidth px · inputs = hướng dẫn nạp kèm */
+  videoBreakdown?: import('./videoBreakdown').VideoBreakdownConfig;
   gitignore?: string[];
   scripts?: ScriptSpec[];
   /** File nạp làm "lõi dự án" cho model không tự đọc repo */

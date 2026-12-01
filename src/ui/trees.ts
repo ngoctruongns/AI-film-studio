@@ -8,6 +8,7 @@ import { Episode, Scene, Segment, episodeLabel } from '../core/scanner';
 import { Note } from '../core/notes';
 import { scanBlender } from '../core/blender';
 import { ResourceEntry, ResourceFile, listResources } from '../core/resources';
+import { boardPaths, loadBoard } from '../core/storyboard';
 import { Studio } from './studio';
 
 export type ProjectNode =
@@ -22,6 +23,7 @@ export type ProjectNode =
   | { kind: 'episode'; ep: Episode }
   | { kind: 'blender'; ep: Episode }
   | { kind: 'refs'; ep: Episode }
+  | { kind: 'board'; ep: Episode }
   | { kind: 'segment'; ep: Episode; seg: Segment }
   | { kind: 'scene'; ep: Episode; seg: Segment; scene: Scene };
 
@@ -61,7 +63,7 @@ export class ProjectTree implements vscode.TreeDataProvider<ProjectNode> {
     if (n.kind === 'episode') {
       const segs = n.ep.segments.map((seg) => ({ kind: 'segment' as const, ep: n.ep, seg }));
       const refs = this.studio.config?.pipeline.steps.some((s) => s.id === 'tham-chieu') ? [{ kind: 'refs' as const, ep: n.ep }] : [];
-      return n.ep.legacy ? segs : [{ kind: 'blender' as const, ep: n.ep }, ...refs, ...segs];
+      return n.ep.legacy ? segs : [{ kind: 'blender' as const, ep: n.ep }, ...refs, { kind: 'board' as const, ep: n.ep }, ...segs];
     }
     if (n.kind === 'segment') return n.seg.scenes.map((scene) => ({ kind: 'scene' as const, ep: n.ep, seg: n.seg, scene }));
     return [];
@@ -155,6 +157,16 @@ export class ProjectTree implements vscode.TreeDataProvider<ProjectNode> {
         it.tooltip = 'Ảnh tham chiếu dùng chung của tập (danh bạ @[TÊN], prompt, cỡ ảnh, cảnh dùng, file) · tài nguyên tải từ mạng của tập (sổ link CSV + ảnh mạng các cảnh) · render';
         it.contextValue = 'refs';
         it.command = { command: 'aiFilmStudio.openStep', title: '', arguments: ['tham-chieu', { ep: n.ep.id }] };
+        return it;
+      }
+      case 'board': {
+        const it = new vscode.TreeItem('🃏 Xếp thẻ', C.None);
+        const b = loadBoard(boardPaths(n.ep, this.studio.config?.project.storyboard).json);
+        const act = b?.plans.find((p) => p.id === b.active);
+        it.description = b ? `${b.plans.length} phương án · ⭐ ${act?.name ?? ''}` : 'paper edit · kéo thả thứ tự dựng';
+        it.tooltip = 'Mỗi cảnh một thẻ — kéo thả giữa các cột (cold open · hồi 1–3 · button…), nhiều phương án, chấm năng lượng, đếm giây, ▶ xem lướt.\nLưu ở xep-the.json + xep-the.md của tập; không đổi mã cảnh, không sửa _canh.md.';
+        it.contextValue = 'board';
+        it.command = { command: 'aiFilmStudio.openBoard', title: '', arguments: [n] };
         return it;
       }
       case 'blender': {

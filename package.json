@@ -2,7 +2,7 @@
   "name": "ai-film-studio",
   "displayName": "AI Film Studio",
   "description": "Quản lý pipeline làm phim AI: kịch bản → phân đoạn → cảnh → hồ sơ cảnh → prompt ảnh/video. Mỗi việc một tab, chọn model AI cho từng bước, dashboard tiến độ.",
-  "version": "1.9.4",
+  "version": "2.0.2",
   "publisher": "ngoctruongns",
   "license": "UNLICENSED",
   "repository": {
@@ -148,6 +148,17 @@
         "title": "Mở tab (overview + các bước)",
         "category": "AI Film Studio",
         "icon": "$(open-preview)"
+      },
+      {
+        "command": "aiFilmStudio.openBoard",
+        "title": "🃏 Xếp thẻ (paper edit) của tập",
+        "category": "AI Film Studio"
+      },
+      {
+        "command": "aiFilmStudio.analyzeVideo",
+        "title": "🎞 Phân tích video mẫu (dò cắt cảnh + AI)…",
+        "category": "AI Film Studio",
+        "icon": "$(device-camera-video)"
       }
     ],
     "menus": {
@@ -181,6 +192,10 @@
       "view/item/context": [
         {
           "command": "aiFilmStudio.openBlender",
+          "when": "view == aiFilmStudio.project && viewItem == episode"
+        },
+        {
+          "command": "aiFilmStudio.openBoard",
           "when": "view == aiFilmStudio.project && viewItem == episode",
           "group": "inline@2"
         },
@@ -208,6 +223,19 @@
         {
           "command": "aiFilmStudio.pickStep",
           "when": "view == aiFilmStudio.project && viewItem =~ /^(project|episode|segment|scene)$/"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "aiFilmStudio.analyzeVideo",
+          "when": "aiFilmStudio.ready && resourceExtname =~ /^\\.(mp4|mov|mkv|webm|avi|m4v)$/i",
+          "group": "navigation@90"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "aiFilmStudio.analyzeVideo",
+          "when": "aiFilmStudio.ready"
         }
       ]
     },
